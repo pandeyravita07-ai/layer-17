@@ -4,8 +4,15 @@
     location.protocol === "capacitor:" ||
     (location.hostname === "localhost" && !location.port);
 
+  const nativeWebView = isNativeWebView();
+  const savedBridgeUrl = localStorage.getItem("bridge_base_url") || "";
+  const bridgeDefaultUrl = nativeWebView ? "http://localhost:8787" : "";
+  const initialBridgeUrl = nativeWebView && savedBridgeUrl === "http://127.0.0.1:8787"
+    ? bridgeDefaultUrl
+    : (savedBridgeUrl || bridgeDefaultUrl);
+
   const state = {
-    baseUrl: localStorage.getItem("bridge_base_url") || (isNativeWebView() ? "http://127.0.0.1:8787" : ""),
+    baseUrl: initialBridgeUrl,
     token: sessionStorage.getItem("bridge_token") || "",
     connected: false,
     orchestratorConnected: false,
@@ -708,7 +715,7 @@
         }
         payload.content_base64 = btoa(binary);
       } else {
-        if (!/^<!doctype\\s+html|^<html[\\s>]/i.test(markup)) {
+        if (!window.Layer17StudioValidation.isHtmlDocument(markup)) {
           throw new Error("This does not look like HTML. Paste a full HTML document starting with <!doctype html> or <html>.");
         }
         payload.kind = "html";
@@ -719,10 +726,13 @@
       const r = await api("/api/v1/studio/import", { method: "POST", body: JSON.stringify(payload) });
       if (!r || r.ok === false || !r.product?.id) throw new Error(r?.error || "Import failed. Check the Bridge connection and try again.");
       state.previewProductId = r.product.id;
+      state.products = [r.product, ...state.products.filter((product) => product.id !== r.product.id)];
+      renderStudio();
       $("studioImportStatus").textContent = "Saved. Opening preview…";
       toast("Project imported successfully");
       await loadAll();
       $("studioPreviewSelect").value = state.previewProductId;
+      renderStudioFrame();
       $("studioPreviewWrap").scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (err) {
       $("studioImportStatus").textContent = "Import failed: " + err.message;
