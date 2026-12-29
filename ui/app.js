@@ -8,7 +8,9 @@
     baseUrl: localStorage.getItem("bridge_base_url") || (isNativeWebView() ? "http://127.0.0.1:8787" : ""),
     token: sessionStorage.getItem("bridge_token") || "",
     connected: false,
+    orchestratorConnected: false,
     authOk: false,
+    loading: false,
     health: null,
     lastError: "",
     agents: [],
@@ -96,72 +98,88 @@
   }
 
   async function loadAll() {
-    $("cfgBaseUrl").value = state.baseUrl;
+    if (state.loading) return;
+    state.loading = true;
+    $("refreshBtn").disabled = true;
     try {
-      const h = await fetch(urlFor("/api/v1/health")).then((r) => r.json());
-      state.connected = !!h.ok;
+      let h;
+      try {
+        const response = await fetch(urlFor("/api/v1/health"));
+        if (!response.ok) throw new Error(`health_http_${response.status}`);
+        h = await response.json();
+        if (!h.ok) throw new Error(h.error || "bridge_health_check_failed");
+      } catch (err) {
+        state.connected = false;
+        state.orchestratorConnected = false;
+        state.authOk = false;
+        state.health = null;
+        state.lastError = `Cannot reach Bridge at ${urlFor("/api/v1/health")} (${err.message})`;
+        $("healthDot").className = "status-dot err";
+        $("healthLabel").textContent = "Bridge offline";
+        $("adapterChip").textContent = "Adapter: unavailable";
+        setConnBanner(true, "Bridge disconnected", state.lastError, true);
+        renderDiagnostics();
+        return;
+      }
+
+      state.connected = true;
+      state.orchestratorConnected = !!h.orchestrator?.connected;
       state.health = h;
       state.lastError = "";
-      $("adapterChip").textContent = `Adapter: ${h.orchestrator?.adapter || "unknown"}`;
-    } catch (err) {
-      state.connected = false;
-      state.authOk = false;
-      state.health = null;
-      state.lastError = `Cannot reach Bridge at ${urlFor("/api/v1/health")} (${err.message})`;
-      $("healthDot").className = "status-dot err";
-      $("healthLabel").textContent = "Disconnected";
-      setConnBanner(true, "Bridge Disconnected", state.lastError, true);
-      renderDiagnostics();
-      return;
-    }
+      const adapter = h.orchestrator?.adapter || "unknown";
+      $("adapterChip").textContent = `${adapter} · ${state.orchestratorConnected ? "backend live" : "backend offline"}`;
 
-    if (!state.token) {
-      state.authOk = false;
-      $("healthDot").className = "status-dot";
-      $("healthLabel").textContent = "Token Required";
-      setConnBanner(true, "Authentication Required", "Bridge is reachable. Enter your session BRIDGE_API_TOKEN in Settings to load live data.");
-      renderDiagnostics();
-      return;
-    }
+      if (!state.token) {
+        state.authOk = false;
+        $("healthDot").className = "status-dot";
+        $("healthLabel").textContent = "Bridge online · token needed";
+        setConnBanner(true, "Bridge is online — authentication needed", "Enter the local Bridge session token in Settings to load company data.", false);
+        renderDiagnostics();
+        return;
+      }
 
-    try {
-      const [ag, tk, ar, ev, al, rc, dc, pv, md, rl, sw, pr] = await Promise.all([
-        api("/api/v1/agents"),
-        api("/api/v1/tasks"),
-        api("/api/v1/artifacts"),
-        api("/api/v1/timeline"),
-        api("/api/v1/alerts"),
-        api("/api/v1/recoveries"),
-        api("/api/v1/decisions"),
-        api("/api/v1/providers"),
-        api("/api/v1/models"),
-        api("/api/v1/routing/rules"),
-        api("/api/v1/routing/switches"),
-        api("/api/v1/products"),
-      ]);
-      state.authOk = true;
-      state.agents = ag.agents || [];
-      state.tasks = tk.tasks || [];
-      state.artifacts = ar.artifacts || [];
-      state.events = ev.events || [];
-      state.alerts = al.alerts || [];
-      state.recoveries = rc.recoveries || [];
-      state.decisions = dc.decisions || [];
-      state.providers = pv.providers || [];
-      state.models = md.models || [];
-      state.rules = rl.rules || { auto_fallback: true };
-      state.switches = sw.switches || [];
-      state.products = pr.products || [];
+      try {
+        const [ag, tk, ar, ev, al, rc, dc, pv, md, rl, sw, pr] = await Promise.all([
+          api("/api/v1/agents"), api("/api/v1/tasks"), api("/api/v1/artifacts"),
+          api("/api/v1/timeline"), api("/api/v1/alerts"), api("/api/v1/recoveries"),
+          api("/api/v1/decisions"), api("/api/v1/providers"), api("/api/v1/models"),
+          api("/api/v1/routing/rules"), api("/api/v1/routing/switches"), api("/api/v1/products"),
+        ]);
+        state.authOk = true;
+        state.agents = ag.agents || [];
+        state.tasks = tk.tasks || [];
+        state.artifacts = ar.artifacts || [];
+        state.events = ev.events || [];
+        state.alerts = al.alerts || [];
+        state.recoveries = rc.recoveries || [];
+        state.decisions = dc.decisions || [];
+        state.providers = pv.providers || [];
+        state.models = md.models || [];
+        state.rules = rl.rules || { auto_fallback: true };
+        state.switches = sw.switches || [];
+        state.products = pr.products || [];
 
-      $("healthDot").className = "status-dot ok";
-      $("healthLabel").textContent = `Connected • v${state.health.version}`;
-      setConnBanner(false);
-      renderAll();
-    } catch (err) {
-      $("healthDot").className = "status-dot err";
-      $("healthLabel").textContent = "Auth Error";
-      setConnBanner(true, "Authentication Failed", err.message, true);
-      renderDiagnostics();
+        if (state.orchestratorConnected) {
+          $("healthDot").className = "status-dot ok";
+          $("healthLabel").textContent = `Orchestrator live · v${state.health.version}`;
+          setConnBanner(false);
+        } else {
+          $("healthDot").className = "status-dot";
+          $("healthLabel").textContent = "Bridge online · backend offline";
+          setConnBanner(true, "Bridge is online — Orchestrator is not connected", "Local Bridge records are available, but live company agents and real task execution are not connected yet.", false);
+        }
+        renderAll();
+      } catch (err) {
+        state.authOk = false;
+        state.lastError = err.message;
+        $("healthDot").className = "status-dot err";
+        $("healthLabel").textContent = err.status === 401 ? "Authentication failed" : "Data load failed";
+        setConnBanner(true, err.status === 401 ? "Authentication failed" : "Could not load Bridge data", err.message, true);
+        renderDiagnostics();
+      }
+    } finally {
+      state.loading = false;
+      $("refreshBtn").disabled = false;
     }
   }
 
@@ -257,9 +275,9 @@
       </div>
 
       <div class="ws-block">
-        <div class="ws-block-title">Live Work</div>
+        <div class="ws-block-title">Latest Artifact Preview</div>
         ${verified
-          ? `<iframe class="preview-frame" sandbox="" src="${esc(urlFor(`/preview/${encodeURIComponent(verified.id)}`))}"></iframe>`
+          ? `<iframe class="preview-frame" sandbox="allow-scripts" title="Sandboxed artifact preview" referrerpolicy="no-referrer" src="${esc(urlFor(`/preview/${encodeURIComponent(verified.id)}/`))}"></iframe>`
           : `<div class="empty-state">No verified live preview artifact for this agent yet.</div>`}
         <div class="list" style="margin-top:8px">
           ${evs.length ? evs.slice(0, 10).map((e) => `<div class="item"><strong>${esc(e.type)}</strong><div class="muted">${esc(e.timestamp)}</div></div>`).join("") : `<div class="empty-state">No execution events yet.</div>`}
@@ -311,8 +329,10 @@
       wrap.innerHTML = `<div class="empty-state">No product selected. Import an HTML/ZIP project or pick one from the Product Library.</div>`;
       return;
     }
-    const src = urlFor(`/studio/preview/${encodeURIComponent(state.previewProductId)}?_=${Date.now()}`);
-    wrap.innerHTML = `<iframe class="preview-frame ${state.previewMode === "mobile" ? "mobile" : ""}" sandbox="" src="${esc(src)}"></iframe>`;
+    const product = state.products.find((p) => p.id === state.previewProductId);
+    const version = product?.current_version || "1.0.0";
+    const src = urlFor(`/studio/preview/${encodeURIComponent(state.previewProductId)}/${encodeURIComponent(version)}/?v=${Date.now()}`);
+    wrap.innerHTML = `<iframe class="preview-frame ${state.previewMode === "mobile" ? "mobile" : ""}" title="Sandboxed product preview" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts" src="${esc(src)}"></iframe>`;
   }
 
   function renderModels() {
@@ -451,9 +471,11 @@
   function renderDiagnostics() {
     $("diagStatus").innerHTML = `
       <div class="kv"><span>Bridge URL</span><span>${esc(urlFor("/api/v1/health"))}</span></div>
-      <div class="kv"><span>Reachable</span><span class="pill ${state.connected ? "ok" : "err"}">${state.connected ? "yes" : "no"}</span></div>
+      <div class="kv"><span>Bridge reachable</span><span class="pill ${state.connected ? "ok" : "err"}">${state.connected ? "yes" : "no"}</span></div>
+      <div class="kv"><span>Orchestrator backend</span><span class="pill ${state.orchestratorConnected ? "ok" : "warning"}">${state.orchestratorConnected ? "connected" : "not connected"}</span></div>
       <div class="kv"><span>Authenticated</span><span class="pill ${state.authOk ? "ok" : "warning"}">${state.authOk ? "yes" : "no"}</span></div>
       <div class="kv"><span>Adapter</span><span>${esc(state.health?.orchestrator?.adapter || "unavailable")}</span></div>
+      <div class="kv"><span>Adapter detail</span><span class="muted">${esc(state.health?.orchestrator?.detail || "none")}</span></div>
       <div class="kv"><span>Last Error</span><span class="muted">${esc(state.lastError || "none")}</span></div>
     `;
   }
@@ -509,15 +531,30 @@
   document.querySelectorAll(".home-action[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
   document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.go)));
   document.querySelectorAll(".sheet-item[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
-  $("moreNavBtn").onclick = () => $("moreSheet").classList.remove("hidden");
-  $("closeSheetBtn").onclick = () => $("moreSheet").classList.add("hidden");
+  $("moreNavBtn").onclick = () => {
+    $("moreSheet").classList.remove("hidden");
+    $("moreNavBtn").classList.add("active");
+  };
+  const closeMoreSheet = () => {
+    $("moreSheet").classList.add("hidden");
+    $("moreNavBtn").classList.remove("active");
+  };
+  $("closeSheetBtn").onclick = closeMoreSheet;
+  $("moreSheet").addEventListener("click", (event) => {
+    if (event.target === $("moreSheet")) closeMoreSheet();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeMoreSheet();
+  });
   $("openSettingsTopBtn").onclick = () => goView("Settings");
   $("bannerActionBtn").onclick = () => goView("Settings");
   $("wsCloseBtn").onclick = () => $("agentWorkspace").classList.add("hidden");
   $("themeBtn").onclick = () => {
     const html = document.documentElement;
     html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+    localStorage.setItem("ui_theme", html.dataset.theme);
   };
+  document.documentElement.dataset.theme = localStorage.getItem("ui_theme") || document.documentElement.dataset.theme || "dark";
   $("refreshBtn").onclick = loadAll;
   $("confirmCancelBtn").onclick = () => { state.pendingConfirm = null; $("confirmModal").classList.add("hidden"); };
   $("confirmOkBtn").onclick = async () => {
@@ -552,15 +589,18 @@
         const isZip = file.name.toLowerCase().endsWith(".zip");
         payload.kind = isZip ? "zip" : "html";
         payload.filename = file.name;
-        const buf = await file.arrayBuffer();
-        const bytes = new Uint8Array(buf);
-        let bin = "";
-        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-        payload.content_base64 = btoa(bin);
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const chunks = [];
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+        }
+        payload.content_base64 = btoa(chunks.join(""));
       } else {
+        const markup = $("impHtml").value.trim();
+        if (!markup) throw new Error("Choose an HTML/ZIP file or paste HTML first.");
         payload.kind = "html";
         payload.filename = "index.html";
-        payload.content = $("impHtml").value;
+        payload.content = markup;
       }
       const r = await api("/api/v1/studio/import", { method: "POST", body: JSON.stringify(payload) });
       if (!r.ok) throw new Error(r.error || "Import failed");
@@ -580,11 +620,13 @@
   $("saveRulesBtn").onclick = async () => {
     await api("/api/v1/routing/rules", { method: "POST", body: JSON.stringify({ auto_fallback: $("ruleAutoFallback").checked }) });
     toast("Routing rules saved");
-    loadAll();
+    await loadAll();
   };
   $("testRouteBtn").onclick = async () => {
     const r = await api("/api/v1/routing/select", { method: "POST", body: JSON.stringify({ task_type: $("routeProfileSelect").value }) });
-    $("routeResult").textContent = r.selected ? `Selected: ${r.selected.id} (${r.reason})` : `None available (${r.reason})`;
+    $("routeResult").textContent = r.selected
+      ? `Route preview: ${r.selected.id} via ${r.selected.provider_id} · ${r.reason}. Registry selection only; no inference request is sent.`
+      : `No eligible model: ${r.reason}`;
   };
   $("addProviderForm").onsubmit = async (e) => {
     e.preventDefault();
@@ -642,5 +684,14 @@
     loadAll();
   };
 
+  window.addEventListener("unhandledrejection", (event) => {
+    toast(event.reason?.message || "Action failed. Check the connection and try again.");
+  });
+  window.setInterval(() => {
+    if (document.visibilityState === "visible" && !state.loading) loadAll();
+  }, 15000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && !state.loading) loadAll();
+  });
   loadAll();
 })();
