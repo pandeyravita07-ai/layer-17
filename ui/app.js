@@ -662,9 +662,9 @@
   $("themeBtn").onclick = () => {
     const html = document.documentElement;
     html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
-    localStorage.setItem("ui_theme", html.dataset.theme);
+    localStorage.setItem("ui_theme_v2", html.dataset.theme);
   };
-  document.documentElement.dataset.theme = localStorage.getItem("ui_theme") || document.documentElement.dataset.theme || "dark";
+  document.documentElement.dataset.theme = localStorage.getItem("ui_theme_v2") || "light";
   $("refreshBtn").onclick = loadAll;
   $("confirmCancelBtn").onclick = () => { state.pendingConfirm = null; $("confirmModal").classList.add("hidden"); };
   $("confirmOkBtn").onclick = async () => {
