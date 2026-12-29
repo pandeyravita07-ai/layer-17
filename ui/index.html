@@ -147,7 +147,8 @@
               <button class="btn primary" type="submit" id="impSubmitBtn">Import project &amp; open preview</button>
               <span id="studioImportStatus" class="muted" role="status" aria-live="polite">Nothing imported yet.</span>
             </div>
-          </form>        </div>
+          </form>
+        </div>
 
         <div class="card">
           <div class="card-head">
@@ -334,11 +335,11 @@
           <form id="settingsForm" class="form-grid">
             <div class="field">
               <label for="cfgBaseUrl">Bridge Base URL</label>
-              <input id="cfgBaseUrl" placeholder="http://127.0.0.1:8787" />
-              <small class="muted">When served directly by the Bridge, leave blank to use current origin. Inside the Android APK, enter your reachable Bridge URL.</small>
+              <input id="cfgBaseUrl" placeholder="http://localhost:8787" />
+              <small class="muted">Android defaults to the Bridge on this phone at http://localhost:8787. Keep this URL when Bridge runs in Termux on the same device.</small>
             </div>
             <div class="field">
-              <label for="cfgToken">Bridge API Token (sessionStorage only)</label>
+              <label for="cfgToken">Bridge API Token</label>
               <input id="cfgToken" type="password" placeholder="Paste BRIDGE_API_TOKEN…" autocomplete="off" />
             </div>
             <div class="btn-group">
@@ -346,6 +347,19 @@
               <button class="btn" type="button" id="disconnectBtn">Clear Token</button>
             </div>
           </form>
+        </div>
+        <div class="card">
+          <details class="setup-help">
+            <summary>How to start the local Bridge in Termux</summary>
+            <p class="muted">The APK is the control screen. The Python Bridge stays in Termux so its database and project files survive app updates.</p>
+            <ol>
+              <li>Open Termux in the folder containing the Bridge project.</li>
+              <li>Run <code>python -m bridge.cli setup</code> once.</li>
+              <li>Start it with <code>python -m bridge.cli start</code> and keep that Termux process running.</li>
+              <li>Copy the token using <code>cat .bridge_data/bridge.token</code>, then paste it above.</li>
+            </ol>
+            <p class="muted">Keep the Bridge bound to 127.0.0.1. Do not expose this unauthenticated development service to the public internet.</p>
+          </details>
         </div>
         <div class="card">
           <div class="card-head"><h3>Diagnostics</h3></div>
@@ -408,6 +422,7 @@
 
     <div class="toast hidden" id="toast" role="status"></div>
   </div>
+  <script src="./studio-validation.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>
