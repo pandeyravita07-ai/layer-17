@@ -259,18 +259,25 @@
         </div>
         ${ag.progress != null ? `<div class="progress-bar" style="margin-top:8px"><div class="progress-fill" style="width:${Math.min(100, Math.max(0, Number(ag.progress)))}%"></div></div>` : ""}
         <div class="list" style="margin-top:10px">
-          ${tasks.length ? tasks.map((t) => `
-            <div class="item">
-              <div class="item-top"><strong>${esc(t.title)}</strong><span class="pill ${esc(t.status)}">${esc(t.status)}</span></div>
-              <div class="muted">Priority: ${esc(t.priority || "normal")} • Model: ${esc(t.model || "auto")}</div>
-              <div class="btn-group">
-                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="start">Start</button>
-                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="pause">Pause</button>
-                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="resume">Resume</button>
-                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="retry">Retry</button>
-                <button class="btn sm danger ctrl-btn" data-tid="${esc(t.id)}" data-act="cancel">Cancel</button>
-              </div>
-            </div>`).join("") : `<div class="empty-state">No tasks assigned to this agent.</div>`}
+          ${tasks.length ? tasks.map((t) => {
+            const actionsByStatus = {
+              queued: ["start", "cancel"],
+              running: ["pause", "cancel"],
+              paused: ["resume", "cancel"],
+              failed: ["retry", "cancel"],
+            };
+            const actions = actionsByStatus[String(t.status || "").toLowerCase()] || [];
+            const labels = { start: "Start", pause: "Pause", resume: "Resume", retry: "Retry", cancel: "Cancel" };
+            return `
+              <div class="item">
+                <div class="item-top"><strong>${esc(t.title)}</strong><span class="pill ${esc(t.status)}">${esc(t.status)}</span></div>
+                <div class="muted">Priority: ${esc(t.priority || "normal")} • Model: ${esc(t.model || "auto")}</div>
+                <div class="btn-group">
+                  ${actions.map((action) => `<button class="btn sm ${action === "cancel" ? "danger" : ""} ctrl-btn" data-tid="${esc(t.id)}" data-act="${action}">${labels[action]}</button>`).join("")}
+                </div>
+                ${!state.orchestratorConnected ? `<div class="muted">Local Bridge record only — live worker controls are not connected.</div>` : ""}
+              </div>`;
+          }).join("") : `<div class="empty-state">No tasks assigned to this agent.</div>`}
         </div>
       </div>
 
@@ -302,14 +309,18 @@
 
     document.querySelectorAll(".ctrl-btn").forEach((btn) =>
       btn.addEventListener("click", async () => {
+        btn.disabled = true;
         try {
-          const r = await api(`/api/v1/tasks/${btn.dataset.tid}/control`, {
+          await api(`/api/v1/tasks/${encodeURIComponent(btn.dataset.tid)}/control`, {
             method: "POST",
             body: JSON.stringify({ action: btn.dataset.act }),
           });
-          toast(r.ok ? `Task ${btn.dataset.act} applied` : r.error);
-          loadAll();
-        } catch (err) { toast(err.message); }
+          toast(`Bridge task record updated: ${btn.dataset.act}`);
+          await loadAll();
+        } catch (err) {
+          toast(err.message);
+          btn.disabled = false;
+        }
       })
     );
   }
