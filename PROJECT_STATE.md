@@ -53,3 +53,12 @@
 2. Capture any remaining broken screen or touch behavior with screenshots and exact action sequence; fix observed issues before backend connection.
 3. Once UI acceptance is reached, attach the private Orchestrator API contract/repository and implement the real adapter, agent/task sync, worker controls, provider inference, and event streaming.
 4. Preserve existing Bridge data and token; do not reset or delete `.bridge_data/` during UI/backend work.
+
+
+## 2026-12-29 Follow-up Build Audit
+- The previous green APK build did not verify device networking or Android Studio import interactions.
+- Fixed the Studio paste validator by moving HTML document detection into a separately testable helper; common HTML5 doctype and HTML root tags are covered by Node tests.
+- Android Capacitor origin is configured as `http://localhost` for local-only Termux Bridge access. Android cleartext policy is restricted to the `localhost` domain; remote cleartext HTTP remains denied.
+- The APK contains the UI only. The Python Bridge deliberately remains a separate Termux process with persistent `.bridge_data/`; the Settings screen now explains setup and token retrieval.
+- Import success now renders the just-created product immediately, even when a background refresh is already in progress.
+- New tests cover the paste validator and generated Android network-security configuration. A successful APK build still does not prove that the private Business Orchestrator is connected; that remains unverified.
