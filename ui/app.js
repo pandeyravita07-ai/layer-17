@@ -94,6 +94,7 @@
       b.classList.toggle("active", b.dataset.view === name);
     });
     $("moreSheet").classList.add("hidden");
+    $("moreNavBtn").classList.remove("active");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -502,39 +503,89 @@
   async function runConsoleCommand(raw) {
     const cmd = raw.trim().toLowerCase();
     if (!cmd) return;
-    if (/(deploy|publish|payment|delete|send message)/.test(cmd)) {
-      showConfirm("Approval Required", `Command "${raw}" may cause external/destructive effects. Continue only with explicit approval.`, async () => {
-        try {
-          const r = await api("/api/v1/commands", { method: "POST", body: JSON.stringify({ command: cmd.split(" ")[0] }) });
-          appendConsoleLog(raw, JSON.stringify(r, null, 2));
-        } catch (err) { appendConsoleLog(raw, err.message); }
-      });
+
+    const guardedActions = [
+      { pattern: /\bdeploy\b/, action: "deploy" },
+      { pattern: /\bpublish\b/, action: "publish" },
+      { pattern: /\bpayment\b/, action: "payment" },
+      { pattern: /\bdelete\b/, action: "delete_data" },
+      { pattern: /\bsend\s+message\b/, action: "send_message" },
+    ];
+    const guarded = guardedActions.find((item) => item.pattern.test(cmd));
+    if (guarded) {
+      showConfirm(
+        "Backend approval required",
+        "The Bridge intentionally blocks this external or destructive action until a separate backend approval mechanism is configured. Confirming here does not bypass that security gate.",
+        async () => appendConsoleLog(raw, `Blocked safely: ${guarded.action} requires backend approval.`)
+      );
       return;
     }
+
     try {
       if (cmd.includes("health")) {
-        const h = await fetch(urlFor("/api/v1/health")).then((r) => r.json());
-        appendConsoleLog(raw, JSON.stringify(h, null, 2));
+        const response = await fetch(urlFor("/api/v1/health"));
+        if (!response.ok) throw new Error(`health_http_${response.status}`);
+        const h = await response.json();
+        appendConsoleLog(raw, JSON.stringify({
+          bridge: h.ok ? "online" : "offline",
+          orchestrator: h.orchestrator?.connected ? "connected" : "not connected",
+          adapter: h.orchestrator?.adapter || "unknown",
+          detail: h.orchestrator?.detail || null,
+        }, null, 2));
       } else if (cmd.includes("list agent")) {
-        appendConsoleLog(raw, state.agents.length ? state.agents.map((a) => `${a.name} (${a.status})`).join("\n") : "No agents registered.");
+        appendConsoleLog(raw, state.agents.length
+          ? state.agents.map((a) => `${a.name} (${a.status})`).join("\n")
+          : "No agents registered in Bridge storage.");
       } else if (cmd.includes("failed task")) {
-        const f = state.tasks.filter((t) => t.status === "failed");
-        appendConsoleLog(raw, f.length ? f.map((t) => `${t.id}: ${t.title}`).join("\n") : "No failed tasks.");
+        const failed = state.tasks.filter((t) => t.status === "failed");
+        appendConsoleLog(raw, failed.length
+          ? failed.map((t) => `${t.id}: ${t.title}`).join("\n")
+          : "No failed tasks.");
+      } else if (cmd === "ping" || cmd === "ping bridge") {
+        const result = await api("/api/v1/commands", {
+          method: "POST",
+          body: JSON.stringify({ command: "ping" }),
+        });
+        appendConsoleLog(raw, JSON.stringify(result, null, 2));
       } else if (cmd.includes("pause")) {
-        const run = state.tasks.filter((t) => t.status === "running");
-        for (const t of run) await api(`/api/v1/tasks/${t.id}/control`, { method: "POST", body: JSON.stringify({ action: "pause" }) });
-        appendConsoleLog(raw, `Paused ${run.length} running task(s).`);
-        loadAll();
+        const running = state.tasks.filter((t) => t.status === "running");
+        for (const task of running) {
+          await api(`/api/v1/tasks/${encodeURIComponent(task.id)}/control`, {
+            method: "POST",
+            body: JSON.stringify({ action: "pause" }),
+          });
+        }
+        appendConsoleLog(raw, `Updated ${running.length} Bridge task record(s) to paused. This does not stop live workers.`);
+        await loadAll();
       } else if (cmd.includes("resume")) {
-        const ps = state.tasks.filter((t) => t.status === "paused");
-        for (const t of ps) await api(`/api/v1/tasks/${t.id}/control`, { method: "POST", body: JSON.stringify({ action: "resume" }) });
-        appendConsoleLog(raw, `Resumed ${ps.length} paused task(s).`);
-        loadAll();
+        const paused = state.tasks.filter((t) => t.status === "paused");
+        for (const task of paused) {
+          await api(`/api/v1/tasks/${encodeURIComponent(task.id)}/control`, {
+            method: "POST",
+            body: JSON.stringify({ action: "resume" }),
+          });
+        }
+        appendConsoleLog(raw, `Updated ${paused.length} Bridge task record(s) to running. This does not resume live workers.`);
+        await loadAll();
       } else {
-        const r = await api("/api/v1/commands", { method: "POST", body: JSON.stringify({ command: cmd }) });
-        appendConsoleLog(raw, JSON.stringify(r, null, 2));
+        const match = cmd.match(/^(start|pause|resume|retry|cancel)\s+task\s+([a-z0-9._:-]+)$/i);
+        if (!match) {
+          appendConsoleLog(raw, "Supported: health, list agents, failed tasks, pause running, resume paused, ping, or start/pause/resume/retry/cancel task <ID>.");
+          return;
+        }
+        const action = match[1].toLowerCase();
+        const taskId = match[2];
+        await api(`/api/v1/tasks/${encodeURIComponent(taskId)}/control`, {
+          method: "POST",
+          body: JSON.stringify({ action }),
+        });
+        appendConsoleLog(raw, `Bridge task record updated: ${taskId} → ${action}. Live worker execution is not wired yet.`);
+        await loadAll();
       }
-    } catch (err) { appendConsoleLog(raw, err.message); }
+    } catch (err) {
+      appendConsoleLog(raw, `Action failed: ${err.message}`);
+      toast(err.message);
+    }
   }
 
   // Bind navigation & actions
