@@ -65,13 +65,25 @@
     const headers = Object.assign({}, opts.headers || {});
     if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const res = await fetch(urlFor(path), Object.assign({}, opts, { headers }));
-    if (res.status === 401) {
-      state.authOk = false;
-      state.lastError = "401 Unauthorized — enter valid BRIDGE_API_TOKEN";
-      throw new Error(state.lastError);
+    let res;
+    try {
+      res = await fetch(urlFor(path), Object.assign({}, opts, { headers }));
+    } catch (err) {
+      throw new Error(`Network error: ${err.message || "Bridge request failed"}`);
     }
-    return res.json();
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      data = { ok: false, error: `invalid_server_response_http_${res.status}` };
+    }
+    if (!res.ok || data?.ok === false) {
+      const rawMessage = data?.error || data?.message || `http_${res.status}`;
+      const error = new Error(String(rawMessage).replaceAll("_", " "));
+      error.status = res.status;
+      throw error;
+    }
+    return data;
   }
 
   function goView(name) {
