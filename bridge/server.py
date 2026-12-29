@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import re
 import threading
+from html import escape as html_escape
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import __version__
 from .adapter import OrchestratorAdapter, build_adapter
@@ -22,6 +24,12 @@ from .storage import BridgeStorage, utc_now_iso
 from .studio import decode_upload_content, import_html, import_zip
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+MAX_JSON_BODY_BYTES = 28 * 1024 * 1024
+PREVIEW_CSP = ("sandbox allow-scripts; default-src 'self' data: blob:; "
+               "script-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'; "
+               "base-uri 'self'; form-action 'none'; img-src 'self' data: blob:; "
+               "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+               "media-src 'self' data: blob:; frame-src 'none'")
 
 
 class BridgeApp:
@@ -63,6 +71,37 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+        def _send_preview_file(self, file_path: Path, base_href: str) -> None:
+            """Serve one file inside an opaque-origin preview sandbox."""
+            target = file_path.resolve()
+            if target.is_dir():
+                target = (target / "index.html").resolve()
+            if not target.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "preview_file_not_found"})
+                return
+
+            raw = target.read_bytes()
+            content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            if target.suffix.lower() in (".html", ".htm"):
+                document = raw.decode("utf-8", errors="replace")
+                document = re.sub(r"<base\\b[^>]*>", "", document, flags=re.IGNORECASE)
+                base_tag = f'<base href="{html_escape(base_href, quote=True)}">'
+                head_pattern = re.compile(r"<head\\b[^>]*>", re.IGNORECASE)
+                if head_pattern.search(document):
+                    document = head_pattern.sub(lambda match: match.group(0) + base_tag, document, count=1)
+                else:
+                    document = base_tag + document
+                raw = document.encode("utf-8")
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Content-Security-Policy", PREVIEW_CSP)
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+
 
         def _read_json(self) -> dict[str, Any] | None:
             length_str = self.headers.get("Content-Length", "0")
@@ -70,7 +109,7 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 length = int(length_str)
             except ValueError:
                 return None
-            if length < 0 or length > 1024 * 1024:
+            if length < 0 or length > MAX_JSON_BODY_BYTES:
                 return None
             if length == 0:
                 return {}
@@ -139,53 +178,67 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 self._serve_file(UI_DIR / "app.js", "application/javascript; charset=utf-8")
                 return
 
-            # Isolated sandboxed artifact preview (CSP sandboxed, no Bridge API/token access)
+            # Sandboxed artifact preview. The iframe gets an opaque origin and no network/API access.
             if path.startswith("/preview/"):
-                art_id = path.removeprefix("/preview/").strip("/")
+                parts = [part for part in unquote(path.removeprefix("/preview/")).split("/") if part]
+                if not parts:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "artifact_id_required"})
+                    return
+                art_id, *asset_parts = parts
                 art = app.storage.get_artifact(art_id)
                 if not art or not art.get("verified"):
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "artifact_not_verified_or_missing"})
                     return
-                file_path = Path(art["path"])
-                if not file_path.is_file():
-                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "artifact_file_missing"})
+                entry_path = Path(art["path"]).resolve()
+                root = entry_path.parent
+                target = entry_path if not asset_parts else root.joinpath(*asset_parts).resolve()
+                if not target.is_relative_to(root):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "preview_path_forbidden"})
                     return
-                raw = file_path.read_bytes()
-                ctype = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(raw)
+                base_href = f"/preview/{quote(art_id, safe='')}/"
+                self._send_preview_file(target, base_href)
                 return
 
-            # Isolated sandboxed Studio product preview (CSP sandboxed, no Bridge API/token access)
+            # Sandboxed Studio preview. Relative ZIP assets are served from that product version.
             if path.startswith("/studio/preview/"):
-                parts = path.removeprefix("/studio/preview/").strip("/").split("/", 1)
-                pid = parts[0]
-                ver = parts[1] if len(parts) > 1 else None
+                parts = [part for part in unquote(path.removeprefix("/studio/preview/")).split("/") if part]
+                if not parts:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_id_required"})
+                    return
+                pid, *tail = parts
                 prod = app.storage.get_product(pid)
                 if not prod:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
                     return
+
+                versions = prod.get("versions", [])
+                selected_version = str(prod.get("current_version") or "")
                 entry_path = prod.get("entry_path")
-                if ver:
-                    matched = next((v for v in prod.get("versions", []) if v["version"] == ver), None)
-                    entry_path = matched["entry_path"] if matched else None
-                if not entry_path or not Path(entry_path).is_file():
+                if tail:
+                    matched = next((v for v in versions if str(v["version"]) == tail[0]), None)
+                    if matched:
+                        selected_version = str(matched["version"])
+                        entry_path = matched.get("entry_path")
+                        tail = tail[1:]
+
+                if not entry_path or not selected_version:
                     self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_entry_missing"})
                     return
-                raw = Path(entry_path).read_bytes()
-                ctype = mimetypes.guess_type(Path(entry_path).name)[0] or "text/html; charset=utf-8"
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(raw)
+
+                version_root = (app.config.data_dir / "studio" / pid / selected_version).resolve()
+                entry_file = Path(entry_path).resolve()
+                if not entry_file.is_relative_to(version_root):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "product_path_forbidden"})
+                    return
+
+                target = entry_file if not tail else version_root.joinpath(*tail).resolve()
+                if not target.is_relative_to(version_root):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "preview_path_forbidden"})
+                    return
+                base_dir = entry_file.parent.relative_to(version_root)
+                base_suffix = "" if str(base_dir) == "." else quote(base_dir.as_posix(), safe="/") + "/"
+                base_href = f"/studio/preview/{quote(pid, safe='')}/{quote(selected_version, safe='')}/{base_suffix}"
+                self._send_preview_file(target, base_href)
                 return
 
             if not self._check_auth_and_rate():
@@ -316,33 +369,6 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/v1/routing/switches":
                 self._send_json(HTTPStatus.OK, {"ok": True, "switches": app.storage.list_model_switches()})
-                return
-
-            # Isolated sandboxed Studio product preview (CSP sandboxed)
-            if path.startswith("/studio/preview/"):
-                parts = path.removeprefix("/studio/preview/").strip("/").split("/", 1)
-                pid = parts[0]
-                ver = parts[1] if len(parts) > 1 else None
-                prod = app.storage.get_product(pid)
-                if not prod:
-                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
-                    return
-                entry_path = prod.get("entry_path")
-                if ver:
-                    matched = next((v for v in prod.get("versions", []) if v["version"] == ver), None)
-                    entry_path = matched["entry_path"] if matched else None
-                if not entry_path or not Path(entry_path).is_file():
-                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_entry_missing"})
-                    return
-                raw = Path(entry_path).read_bytes()
-                ctype = mimetypes.guess_type(Path(entry_path).name)[0] or "text/html; charset=utf-8"
-                self.send_response(HTTPStatus.OK)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(raw)))
-                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.end_headers()
-                self.wfile.write(raw)
                 return
 
             if path == "/api/v1/agent-policies":
@@ -728,6 +754,12 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 category = str(body.get("category") or "websites")
                 pid = str(body.get("product_id") or "")
                 version = str(body.get("version") or "1.0.0")
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", version) or ".." in version:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_product_version"})
+                    return
+                if pid and not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", pid):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_product_id"})
+                    return
                 try:
                     raw = decode_upload_content(body)
                     studio_root = app.config.data_dir / "studio"
