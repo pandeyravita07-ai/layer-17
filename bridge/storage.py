@@ -124,6 +124,71 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 """
 
+SCHEMA_V3 = """
+CREATE TABLE IF NOT EXISTS providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    api_type TEXT NOT NULL DEFAULT 'openai-compatible',
+    base_url TEXT,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'configured',
+    auth_status TEXT NOT NULL DEFAULT 'unverified',
+    requests_ok INTEGER NOT NULL DEFAULT 0,
+    requests_fail INTEGER NOT NULL DEFAULT 0,
+    rate_limits INTEGER NOT NULL DEFAULT 0,
+    last_ok TEXT,
+    last_fail TEXT,
+    quota_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS models (
+    id TEXT PRIMARY KEY,
+    provider_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    capabilities_json TEXT NOT NULL DEFAULT '["general"]',
+    context_limit INTEGER,
+    verified INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    is_paid INTEGER NOT NULL DEFAULT 0,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    avg_latency_ms REAL,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    tokens_used INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agent_model_policies (
+    agent_id TEXT PRIMARY KEY,
+    preferred_model TEXT,
+    backup_model TEXT,
+    auto_route INTEGER NOT NULL DEFAULT 1,
+    task_prefs_json TEXT NOT NULL DEFAULT '{}',
+    restrictions_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS routing_rules (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    auto_fallback INTEGER NOT NULL DEFAULT 1,
+    fallback_order_json TEXT NOT NULL DEFAULT '[]',
+    category_map_json TEXT NOT NULL DEFAULT '{}',
+    excluded_providers_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS model_switches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT,
+    task_id TEXT,
+    from_model TEXT,
+    to_model TEXT,
+    reason TEXT,
+    timestamp TEXT NOT NULL
+);
+"""
+
 
 class BridgeStorage:
     """Thread-safe SQLite storage with idempotent migrations and online backup."""
@@ -168,6 +233,21 @@ class BridgeStorage:
             self._conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                 (2, utc_now_iso()),
+            )
+        self._conn.executescript(SCHEMA_V3)
+        rr = self._conn.execute("SELECT id FROM routing_rules WHERE id = 1").fetchone()
+        if rr is None:
+            self._conn.execute(
+                "INSERT INTO routing_rules (id, auto_fallback, fallback_order_json, category_map_json, excluded_providers_json, updated_at) VALUES (1, 1, '[]', '{}', '[]', ?)",
+                (utc_now_iso(),),
+            )
+        row3 = self._conn.execute(
+            "SELECT version FROM schema_migrations WHERE version = 3"
+        ).fetchone()
+        if row3 is None:
+            self._conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (3, utc_now_iso()),
             )
         self._conn.commit()
 
@@ -739,3 +819,282 @@ class BridgeStorage:
             "acked": bool(row["acked"]),
             "timestamp": row["timestamp"],
         }
+
+    # --- Providers & Models (Part 3) ---
+    def upsert_provider(self, data: dict[str, Any]) -> dict[str, Any]:
+        pid = str(data.get("id") or data.get("name", "")).strip().lower().replace(" ", "-")
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO providers (
+                    id, name, api_type, base_url, enabled, status, auth_status,
+                    quota_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name=excluded.name,
+                    api_type=excluded.api_type,
+                    base_url=excluded.base_url,
+                    enabled=excluded.enabled,
+                    status=excluded.status,
+                    auth_status=excluded.auth_status,
+                    quota_json=excluded.quota_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    pid,
+                    str(data.get("name") or pid),
+                    str(data.get("api_type") or "openai-compatible"),
+                    data.get("base_url"),
+                    1 if data.get("enabled", True) else 0,
+                    str(data.get("status") or "configured"),
+                    str(data.get("auth_status") or "unverified"),
+                    json.dumps(data.get("quota") or {}),
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_provider(pid)  # type: ignore[return-value]
+
+    def get_provider(self, pid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM providers WHERE id = ?", (pid,)).fetchone()
+        return self._row_to_provider(row) if row else None
+
+    def list_providers(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM providers ORDER BY name ASC").fetchall()
+        return [self._row_to_provider(r) for r in rows]
+
+    def toggle_provider(self, pid: str, enabled: bool) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE providers SET enabled = ?, updated_at = ? WHERE id = ?",
+                (1 if enabled else 0, utc_now_iso(), pid),
+            )
+            self._conn.commit()
+        return self.get_provider(pid)
+
+    @staticmethod
+    def _row_to_provider(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "name": r["name"],
+            "api_type": r["api_type"],
+            "base_url": r["base_url"],
+            "enabled": bool(r["enabled"]),
+            "status": r["status"],
+            "auth_status": r["auth_status"],
+            "requests_ok": r["requests_ok"],
+            "requests_fail": r["requests_fail"],
+            "rate_limits": r["rate_limits"],
+            "last_ok": r["last_ok"],
+            "last_fail": r["last_fail"],
+            "quota": json.loads(r["quota_json"]) if r["quota_json"] else {},
+            "updated_at": r["updated_at"],
+        }
+
+    def upsert_model(self, data: dict[str, Any]) -> dict[str, Any]:
+        mid = str(data["id"]).strip()
+        now = utc_now_iso()
+        caps = data.get("capabilities") or ["general"]
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO models (
+                    id, provider_id, name, capabilities_json, context_limit,
+                    verified, enabled, is_paid, is_default, avg_latency_ms, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    provider_id=excluded.provider_id,
+                    name=excluded.name,
+                    capabilities_json=excluded.capabilities_json,
+                    context_limit=excluded.context_limit,
+                    verified=excluded.verified,
+                    enabled=excluded.enabled,
+                    is_paid=excluded.is_paid,
+                    avg_latency_ms=COALESCE(excluded.avg_latency_ms, models.avg_latency_ms),
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    mid,
+                    str(data["provider_id"]),
+                    str(data.get("name") or mid),
+                    json.dumps(caps),
+                    data.get("context_limit"),
+                    1 if data.get("verified", False) else 0,
+                    1 if data.get("enabled", True) else 0,
+                    1 if data.get("is_paid", False) else 0,
+                    1 if data.get("is_default", False) else 0,
+                    data.get("avg_latency_ms"),
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_model(mid)  # type: ignore[return-value]
+
+    def get_model(self, mid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM models WHERE id = ?", (mid,)).fetchone()
+        return self._row_to_model(row) if row else None
+
+    def list_models(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM models ORDER BY is_default DESC, name ASC").fetchall()
+        return [self._row_to_model(r) for r in rows]
+
+    def set_default_model(self, mid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM models WHERE id = ?", (mid,)).fetchone()
+            if not row:
+                return None
+            self._conn.execute("UPDATE models SET is_default = 0")
+            self._conn.execute("UPDATE models SET is_default = 1, updated_at = ? WHERE id = ?", (utc_now_iso(), mid))
+            self._conn.commit()
+        return self.get_model(mid)
+
+    def toggle_model(self, mid: str, enabled: bool) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE models SET enabled = ?, updated_at = ? WHERE id = ?",
+                (1 if enabled else 0, utc_now_iso(), mid),
+            )
+            self._conn.commit()
+        return self.get_model(mid)
+
+    @staticmethod
+    def _row_to_model(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "provider_id": r["provider_id"],
+            "name": r["name"],
+            "capabilities": json.loads(r["capabilities_json"]),
+            "context_limit": r["context_limit"],
+            "verified": bool(r["verified"]),
+            "enabled": bool(r["enabled"]),
+            "is_paid": bool(r["is_paid"]),
+            "is_default": bool(r["is_default"]),
+            "avg_latency_ms": r["avg_latency_ms"],
+            "success_count": r["success_count"],
+            "fail_count": r["fail_count"],
+            "tokens_used": r["tokens_used"],
+            "updated_at": r["updated_at"],
+        }
+
+    def get_routing_rules(self) -> dict[str, Any]:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM routing_rules WHERE id = 1").fetchone()
+        if not r:
+            return {"auto_fallback": True, "fallback_order": [], "category_map": {}, "excluded_providers": []}
+        return {
+            "auto_fallback": bool(r["auto_fallback"]),
+            "fallback_order": json.loads(r["fallback_order_json"]),
+            "category_map": json.loads(r["category_map_json"]),
+            "excluded_providers": json.loads(r["excluded_providers_json"]),
+            "updated_at": r["updated_at"],
+        }
+
+    def update_routing_rules(self, data: dict[str, Any]) -> dict[str, Any]:
+        cur = self.get_routing_rules()
+        auto_fb = data.get("auto_fallback", cur["auto_fallback"])
+        fb_order = data.get("fallback_order", cur["fallback_order"])
+        cat_map = data.get("category_map", cur["category_map"])
+        excluded = data.get("excluded_providers", cur["excluded_providers"])
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE routing_rules SET
+                    auto_fallback = ?, fallback_order_json = ?, category_map_json = ?,
+                    excluded_providers_json = ?, updated_at = ?
+                WHERE id = 1
+                """,
+                (1 if auto_fb else 0, json.dumps(fb_order), json.dumps(cat_map), json.dumps(excluded), utc_now_iso()),
+            )
+            self._conn.commit()
+        return self.get_routing_rules()
+
+    def upsert_agent_policy(self, data: dict[str, Any]) -> dict[str, Any]:
+        aid = str(data["agent_id"])
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO agent_model_policies (
+                    agent_id, preferred_model, backup_model, auto_route,
+                    task_prefs_json, restrictions_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    preferred_model=excluded.preferred_model,
+                    backup_model=excluded.backup_model,
+                    auto_route=excluded.auto_route,
+                    task_prefs_json=excluded.task_prefs_json,
+                    restrictions_json=excluded.restrictions_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    aid,
+                    data.get("preferred_model"),
+                    data.get("backup_model"),
+                    1 if data.get("auto_route", True) else 0,
+                    json.dumps(data.get("task_prefs") or {}),
+                    json.dumps(data.get("restrictions") or {}),
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_agent_policy(aid)  # type: ignore[return-value]
+
+    def get_agent_policy(self, agent_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM agent_model_policies WHERE agent_id = ?", (agent_id,)).fetchone()
+        if not r:
+            return None
+        return {
+            "agent_id": r["agent_id"],
+            "preferred_model": r["preferred_model"],
+            "backup_model": r["backup_model"],
+            "auto_route": bool(r["auto_route"]),
+            "task_prefs": json.loads(r["task_prefs_json"]),
+            "restrictions": json.loads(r["restrictions_json"]),
+            "updated_at": r["updated_at"],
+        }
+
+    def list_agent_policies(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM agent_model_policies ORDER BY agent_id ASC").fetchall()
+        return [
+            {
+                "agent_id": r["agent_id"],
+                "preferred_model": r["preferred_model"],
+                "backup_model": r["backup_model"],
+                "auto_route": bool(r["auto_route"]),
+                "task_prefs": json.loads(r["task_prefs_json"]),
+                "restrictions": json.loads(r["restrictions_json"]),
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def record_model_switch(self, agent_id: str | None, task_id: str | None, from_model: str | None, to_model: str | None, reason: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO model_switches (agent_id, task_id, from_model, to_model, reason, timestamp) VALUES (?, ?, ?, ?, ?, ?)",
+                (agent_id, task_id, from_model, to_model, reason, utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def list_model_switches(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM model_switches ORDER BY id DESC LIMIT ?", (int(limit),)).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "agent_id": r["agent_id"],
+                "task_id": r["task_id"],
+                "from_model": r["from_model"],
+                "to_model": r["to_model"],
+                "reason": r["reason"],
+                "timestamp": r["timestamp"],
+            }
+            for r in rows
+        ]

@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from . import __version__
 from .adapter import OrchestratorAdapter, build_adapter
 from .config import BridgeConfig
+from .router import ROUTING_PROFILES, select_fallback, select_model
 from .security import RateLimiter, classify_command, is_origin_allowed, verify_bearer_token
 from .self_healing import decide_recovery, detect_stuck_agents
 from .storage import BridgeStorage, utc_now_iso
@@ -273,6 +274,26 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True, "alerts": app.storage.list_alerts()})
                 return
 
+            if path == "/api/v1/providers":
+                self._send_json(HTTPStatus.OK, {"ok": True, "providers": app.storage.list_providers()})
+                return
+
+            if path == "/api/v1/models":
+                self._send_json(HTTPStatus.OK, {"ok": True, "models": app.storage.list_models(), "profiles": ROUTING_PROFILES})
+                return
+
+            if path == "/api/v1/routing/rules":
+                self._send_json(HTTPStatus.OK, {"ok": True, "rules": app.storage.get_routing_rules()})
+                return
+
+            if path == "/api/v1/routing/switches":
+                self._send_json(HTTPStatus.OK, {"ok": True, "switches": app.storage.list_model_switches()})
+                return
+
+            if path == "/api/v1/agent-policies":
+                self._send_json(HTTPStatus.OK, {"ok": True, "policies": app.storage.list_agent_policies()})
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
 
         def _serve_file(self, file_path: Path, content_type: str) -> None:
@@ -505,6 +526,106 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "id_required"})
                     return
                 self._send_json(HTTPStatus.OK, {"ok": True, "acked": app.storage.ack_alert(int(aid))})
+                return
+
+            if path == "/api/v1/providers":
+                if not body.get("name") and not body.get("id"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "provider_name_or_id_required"})
+                    return
+                p = app.storage.upsert_provider(body)
+                app.storage.record_audit(actor=actor, action="upsert_provider", status="ok", target=p["id"])
+                self._send_json(HTTPStatus.OK, {"ok": True, "provider": p})
+                return
+
+            if path.startswith("/api/v1/providers/") and path.endswith("/toggle"):
+                pid = path.removeprefix("/api/v1/providers/").removesuffix("/toggle").strip("/")
+                p = app.storage.toggle_provider(pid, bool(body.get("enabled", True)))
+                if not p:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "provider_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "provider": p})
+                return
+
+            if path == "/api/v1/models":
+                if not body.get("id") or not body.get("provider_id"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "id_and_provider_id_required"})
+                    return
+                if not app.storage.get_provider(str(body["provider_id"])):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "provider_not_configured"})
+                    return
+                m = app.storage.upsert_model(body)
+                app.storage.record_audit(actor=actor, action="upsert_model", status="ok", target=m["id"])
+                self._send_json(HTTPStatus.OK, {"ok": True, "model": m})
+                return
+
+            if path.startswith("/api/v1/models/") and path.endswith("/default"):
+                mid = path.removeprefix("/api/v1/models/").removesuffix("/default").strip("/")
+                m = app.storage.set_default_model(mid)
+                if not m:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "model_not_found"})
+                    return
+                app.storage.record_audit(actor=actor, action="set_default_model", status="ok", target=mid)
+                self._send_json(HTTPStatus.OK, {"ok": True, "model": m})
+                return
+
+            if path.startswith("/api/v1/models/") and path.endswith("/toggle"):
+                mid = path.removeprefix("/api/v1/models/").removesuffix("/toggle").strip("/")
+                m = app.storage.toggle_model(mid, bool(body.get("enabled", True)))
+                if not m:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "model_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "model": m})
+                return
+
+            if path == "/api/v1/routing/rules":
+                rules = app.storage.update_routing_rules(body)
+                app.storage.record_audit(actor=actor, action="update_routing_rules", status="ok")
+                self._send_json(HTTPStatus.OK, {"ok": True, "rules": rules})
+                return
+
+            if path == "/api/v1/routing/select":
+                policy = app.storage.get_agent_policy(str(body["agent_id"])) if body.get("agent_id") else None
+                res = select_model(
+                    providers=app.storage.list_providers(),
+                    models=app.storage.list_models(),
+                    task_type=str(body.get("task_type") or "default"),
+                    agent_policy=policy,
+                    rules=app.storage.get_routing_rules(),
+                    allow_paid=bool(body.get("allow_paid", False)),
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                return
+
+            if path == "/api/v1/routing/fallback":
+                failed_id = str(body.get("failed_model_id") or "")
+                failure_type = str(body.get("failure_type") or "service_failure")
+                policy = app.storage.get_agent_policy(str(body["agent_id"])) if body.get("agent_id") else None
+                res = select_fallback(
+                    providers=app.storage.list_providers(),
+                    models=app.storage.list_models(),
+                    failed_model_id=failed_id,
+                    failure_type=failure_type,
+                    agent_policy=policy,
+                    rules=app.storage.get_routing_rules(),
+                    allow_paid=bool(body.get("allow_paid", False)),
+                )
+                if res.get("selected"):
+                    app.storage.record_model_switch(
+                        agent_id=body.get("agent_id"),
+                        task_id=body.get("task_id"),
+                        from_model=failed_id,
+                        to_model=res["selected"]["id"],
+                        reason=res["reason"],
+                    )
+                self._send_json(HTTPStatus.OK, {"ok": True, **res})
+                return
+
+            if path == "/api/v1/agent-policies":
+                if not body.get("agent_id"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "agent_id_required"})
+                    return
+                pol = app.storage.upsert_agent_policy(body)
+                self._send_json(HTTPStatus.OK, {"ok": True, "policy": pol})
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
