@@ -574,3 +574,24 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
   .card,.kpi { transition: box-shadow .18s ease,border-color .18s ease; }
   .card:hover { border-color: rgba(169,133,79,.3); }
 }
+
+
+/* Explicit light-theme tokens override the legacy palette above. */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg:#f5f2e9;
+  --surface:#fffefa;
+  --surface-2:#f0ece1;
+  --border:#e3dccb;
+  --text:#292a22;
+  --muted:#817d6e;
+  --accent:#a9854f;
+  --accent-soft:rgba(169,133,79,.13);
+  --ok:#58745e;
+  --ok-soft:rgba(88,116,94,.13);
+  --warn:#a77a3d;
+  --warn-soft:rgba(167,122,61,.13);
+  --err:#a85e50;
+  --err-soft:rgba(168,94,80,.12);
+  --shadow:0 10px 30px rgba(65,54,35,.055);
+}
