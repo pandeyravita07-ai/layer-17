@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from bridge.config import BridgeConfig
@@ -184,6 +187,77 @@ class TestOrchestratorBridge(unittest.TestCase):
         finally:
             restored.close()
 
+
+    def test_07_studio_preview_runs_scripts_in_sandbox_and_serves_zip_assets(self) -> None:
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "index.html",
+                "<!doctype html><html><head><script>window.previewWorks = true;</script></head>"
+                "<body><img src='assets/mark.svg'></body></html>",
+            )
+            zf.writestr("assets/app.js", "window.assetLoaded = true;")
+            zf.writestr("assets/mark.svg", "<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+
+        payload = {
+            "kind": "zip",
+            "name": "Preview fixture",
+            "category": "websites",
+            "version": "1.0.0",
+            "filename": "fixture.zip",
+            "content_base64": base64.b64encode(archive.getvalue()).decode("ascii"),
+        }
+        status, imported = self._req("POST", "/api/v1/studio/import", payload)
+        self.assertEqual(status, 201)
+        assert isinstance(imported, dict)
+        product_id = imported["product"]["id"]
+
+        preview_url = f"{self.base}/studio/preview/{product_id}/1.0.0/"
+        with urllib.request.urlopen(preview_url, timeout=5.0) as response:
+            document = response.read().decode("utf-8")
+            csp = response.headers.get("Content-Security-Policy", "")
+        self.assertIn("sandbox allow-scripts", csp)
+        self.assertIn("connect-src 'none'", csp)
+        self.assertIn(f'<base href="/studio/preview/{product_id}/1.0.0/">', document)
+        self.assertIn("window.previewWorks = true", document)
+
+        status, asset = self._req("GET", f"/studio/preview/{product_id}/1.0.0/assets/app.js", auth=False)
+        self.assertEqual(status, 200)
+        self.assertIsInstance(asset, str)
+        self.assertIn("window.assetLoaded = true", asset)
+
+    def test_08_studio_upload_accepts_payloads_larger_than_one_megabyte(self) -> None:
+        large_markup = "<!doctype html><html><body>" + ("x" * (1024 * 1024 + 100)) + "</body></html>"
+        status, imported = self._req(
+            "POST",
+            "/api/v1/studio/import",
+            {
+                "kind": "html",
+                "name": "Large import fixture",
+                "category": "websites",
+                "version": "1.0.0",
+                "content": large_markup,
+            },
+        )
+        self.assertEqual(status, 201)
+        assert isinstance(imported, dict)
+        self.assertTrue(imported["ok"])
+
+    def test_09_studio_rejects_path_traversal_product_ids(self) -> None:
+        status, result = self._req(
+            "POST",
+            "/api/v1/studio/import",
+            {
+                "kind": "html",
+                "name": "Unsafe path",
+                "product_id": "../outside",
+                "version": "1.0.0",
+                "content": "<h1>no</h1>",
+            },
+        )
+        self.assertEqual(status, 400)
+        assert isinstance(result, dict)
+        self.assertEqual(result["error"], "invalid_product_id")
 
 if __name__ == "__main__":
     unittest.main()
