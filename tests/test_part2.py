@@ -67,13 +67,15 @@ class TestPart2ControlCenter(unittest.TestCase):
         s, body, _ = self._req("GET", "/", auth=False)
         self.assertEqual(s, 200)
         assert isinstance(body, str)
-        self.assertIn("AI Company Live Control Center", body)
+        self.assertIn("AI Company Command Center", body)
+        self.assertIn('href="./styles.css"', body)
+        self.assertIn('src="./app.js"', body)
 
-        s, css, _ = self._req("GET", "/ui/styles.css", auth=False)
+        s, css, _ = self._req("GET", "/styles.css", auth=False)
         self.assertEqual(s, 200)
         self.assertIn("--accent", css)
 
-        s, js, _ = self._req("GET", "/ui/app.js", auth=False)
+        s, js, _ = self._req("GET", "/app.js", auth=False)
         self.assertEqual(s, 200)
         self.assertIn("sessionStorage", js)
 

@@ -1,7 +1,16 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const isNativeWebView = () =>
+    location.protocol === "capacitor:" ||
+    (location.hostname === "localhost" && !location.port);
+
   const state = {
+    baseUrl: localStorage.getItem("bridge_base_url") || (isNativeWebView() ? "http://127.0.0.1:8787" : ""),
     token: sessionStorage.getItem("bridge_token") || "",
+    connected: false,
+    authOk: false,
+    health: null,
+    lastError: "",
     agents: [],
     tasks: [],
     artifacts: [],
@@ -9,47 +18,101 @@
     alerts: [],
     recoveries: [],
     decisions: [],
+    providers: [],
+    models: [],
+    rules: { auto_fallback: true },
+    switches: [],
+    products: [],
     selectedAgentId: null,
-    subTab: "liveStatus",
+    previewProductId: "",
     previewMode: "desktop",
+    pendingConfirm: null,
   };
 
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const toast = (msg) => {
-    const t = $("toast");
-    t.textContent = msg;
-    t.classList.remove("hidden");
-    setTimeout(() => t.classList.add("hidden"), 2500);
-  };
+  const esc = (s) =>
+    String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function urlFor(path) {
+    const base = (state.baseUrl || "").replace(/\/+$/, "");
+    return base ? `${base}${path}` : path;
+  }
+
+  function toast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => el.classList.add("hidden"), 2800);
+  }
+
+  function showConfirm(title, text, onOk) {
+    $("confirmTitle").textContent = title;
+    $("confirmText").textContent = text;
+    state.pendingConfirm = onOk;
+    $("confirmModal").classList.remove("hidden");
+  }
+
+  function setConnBanner(show, title, text, isErr = false) {
+    const b = $("connBanner");
+    if (!show) { b.classList.add("hidden"); return; }
+    b.classList.remove("hidden");
+    b.classList.toggle("error", isErr);
+    $("bannerTitle").textContent = title;
+    $("bannerText").textContent = text;
+  }
 
   async function api(path, opts = {}) {
     const headers = Object.assign({}, opts.headers || {});
     if (state.token) headers["Authorization"] = `Bearer ${state.token}`;
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-    const res = await fetch(path, Object.assign({}, opts, { headers }));
+    const res = await fetch(urlFor(path), Object.assign({}, opts, { headers }));
     if (res.status === 401) {
-      $("authModal").classList.remove("hidden");
-      throw new Error("Unauthorized — enter Bridge token");
+      state.authOk = false;
+      state.lastError = "401 Unauthorized — enter valid BRIDGE_API_TOKEN";
+      throw new Error(state.lastError);
     }
     return res.json();
   }
 
+  function goView(name) {
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view${name}`));
+    document.querySelectorAll(".nav-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.view === name);
+    });
+    $("moreSheet").classList.add("hidden");
+  }
+
   async function loadAll() {
+    $("cfgBaseUrl").value = state.baseUrl;
     try {
-      const h = await fetch("/api/v1/health").then((r) => r.json());
-      $("healthDot").className = "dot " + (h.ok ? "ok" : "err");
-      $("healthLabel").textContent = h.ok ? `Bridge v${h.version} • ${h.orchestrator?.adapter || "stub"}` : "Offline";
-    } catch {
-      $("healthDot").className = "dot err";
-      $("healthLabel").textContent = "Offline";
+      const h = await fetch(urlFor("/api/v1/health")).then((r) => r.json());
+      state.connected = !!h.ok;
+      state.health = h;
+      state.lastError = "";
+      $("adapterChip").textContent = `Adapter: ${h.orchestrator?.adapter || "unknown"}`;
+    } catch (err) {
+      state.connected = false;
+      state.authOk = false;
+      state.health = null;
+      state.lastError = `Cannot reach Bridge at ${urlFor("/api/v1/health")} (${err.message})`;
+      $("healthDot").className = "status-dot err";
+      $("healthLabel").textContent = "Disconnected";
+      setConnBanner(true, "Bridge Disconnected", state.lastError, true);
+      renderDiagnostics();
       return;
     }
+
     if (!state.token) {
-      $("authModal").classList.remove("hidden");
+      state.authOk = false;
+      $("healthDot").className = "status-dot";
+      $("healthLabel").textContent = "Token Required";
+      setConnBanner(true, "Authentication Required", "Bridge is reachable. Enter your session BRIDGE_API_TOKEN in Settings to load live data.");
+      renderDiagnostics();
       return;
     }
+
     try {
-      const [ag, tk, ar, ev, al, rc, dc] = await Promise.all([
+      const [ag, tk, ar, ev, al, rc, dc, pv, md, rl, sw, pr] = await Promise.all([
         api("/api/v1/agents"),
         api("/api/v1/tasks"),
         api("/api/v1/artifacts"),
@@ -57,7 +120,13 @@
         api("/api/v1/alerts"),
         api("/api/v1/recoveries"),
         api("/api/v1/decisions"),
+        api("/api/v1/providers"),
+        api("/api/v1/models"),
+        api("/api/v1/routing/rules"),
+        api("/api/v1/routing/switches"),
+        api("/api/v1/products"),
       ]);
+      state.authOk = true;
       state.agents = ag.agents || [];
       state.tasks = tk.tasks || [];
       state.artifacts = ar.artifacts || [];
@@ -65,54 +134,106 @@
       state.alerts = al.alerts || [];
       state.recoveries = rc.recoveries || [];
       state.decisions = dc.decisions || [];
+      state.providers = pv.providers || [];
+      state.models = md.models || [];
+      state.rules = rl.rules || { auto_fallback: true };
+      state.switches = sw.switches || [];
+      state.products = pr.products || [];
+
+      $("healthDot").className = "status-dot ok";
+      $("healthLabel").textContent = `Connected • v${state.health.version}`;
+      setConnBanner(false);
       renderAll();
     } catch (err) {
-      toast(err.message);
+      $("healthDot").className = "status-dot err";
+      $("healthLabel").textContent = "Auth Error";
+      setConnBanner(true, "Authentication Failed", err.message, true);
+      renderDiagnostics();
     }
   }
 
   function renderAll() {
+    renderDashboard();
+    renderAgents();
+    renderWorkspace();
+    renderStudio();
+    renderModels();
+    renderProducts();
+    renderActivity();
+    renderAlerts();
+    renderDiagnostics();
+  }
+
+  function renderDashboard() {
     const running = state.tasks.filter((t) => t.status === "running").length;
+    const queued = state.tasks.filter((t) => t.status === "queued").length;
     const failed = state.tasks.filter((t) => t.status === "failed").length;
+    const completed = state.tasks.filter((t) => t.status === "completed").length;
     const openAlerts = state.alerts.filter((a) => !a.acked).length;
     $("kpiGrid").innerHTML = `
       <div class="kpi"><div class="val">${state.agents.length}</div><div class="lbl">Agents</div></div>
-      <div class="kpi"><div class="val">${running}</div><div class="lbl">Running Tasks</div></div>
+      <div class="kpi"><div class="val">${running}</div><div class="lbl">Running</div></div>
+      <div class="kpi"><div class="val">${queued}</div><div class="lbl">Queued</div></div>
       <div class="kpi"><div class="val">${failed}</div><div class="lbl">Failed</div></div>
+      <div class="kpi"><div class="val">${completed}</div><div class="lbl">Completed</div></div>
       <div class="kpi"><div class="val">${openAlerts}</div><div class="lbl">Open Alerts</div></div>
     `;
-    $("agentCountBadge").textContent = state.agents.length;
-    $("agentsTotalBadge").textContent = state.agents.length;
 
-    const agentHtml = state.agents.length
+    $("dashboardAgents").innerHTML = state.agents.length
+      ? state.agents.slice(0, 5).map((a) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(a.name)}</strong><span class="pill ${esc(a.status)}">${esc(a.status)}</span></div>
+          <div class="muted">${esc(a.model || "model unavailable")} • ${esc(a.provider || "provider unavailable")}</div>
+        </div>`).join("")
+      : `<div class="empty-state">No agents registered in Bridge storage yet.</div>`;
+
+    $("dashboardProviders").innerHTML = state.providers.length
+      ? state.providers.map((p) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(p.name)}</strong><span class="pill ${esc(p.status)}">${esc(p.enabled ? p.status : "disabled")}</span></div>
+          <div class="muted">Auth: ${esc(p.auth_status)} • OK ${p.requests_ok} / Fail ${p.requests_fail}</div>
+        </div>`).join("")
+      : `<div class="empty-state">No AI providers configured yet. Add one in Models.</div>`;
+
+    $("dashboardActivity").innerHTML = state.events.length
+      ? state.events.slice(0, 5).map((e) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(e.type)}</strong><span class="muted">#${e.seq}</span></div>
+          <div class="muted">${esc(e.agent_id || "system")} • ${esc(e.timestamp)}</div>
+        </div>`).join("")
+      : `<div class="empty-state">No activity events recorded yet.</div>`;
+
+    $("dashboardAlerts").innerHTML = state.alerts.length
+      ? state.alerts.slice(0, 4).map((a) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(a.title)}</strong><span class="pill ${esc(a.severity)}">${esc(a.severity)}</span></div>
+          <div class="muted">${esc(a.message)}</div>
+        </div>`).join("")
+      : `<div class="empty-state">No alerts raised.</div>`;
+  }
+
+  function renderAgents() {
+    $("agentsTotalBadge").textContent = state.agents.length;
+    $("agentsList").innerHTML = state.agents.length
       ? state.agents.map((a) => `
-        <div class="item" data-agent="${esc(a.id)}">
+        <div class="item">
           <div class="item-top">
             <strong>${esc(a.name)}</strong>
             <span class="pill ${esc(a.status)}">${esc(a.status)}</span>
           </div>
-          <div class="muted">${esc(a.model || "model unavailable")} • ${esc(a.provider || "provider unavailable")}</div>
-          <div class="row"><button class="btn sm open-ws" data-id="${esc(a.id)}">Open Workspace</button></div>
+          <div class="muted">ID: ${esc(a.id)} • Model: ${esc(a.model || "unavailable")}</div>
+          <div class="btn-group">
+            <button class="btn sm primary open-ws" data-id="${esc(a.id)}">Open Workspace</button>
+          </div>
         </div>`).join("")
-      : `<div class="muted">No agents registered yet.</div>`;
-    $("dashboardAgents").innerHTML = agentHtml;
-    $("agentsList").innerHTML = agentHtml;
-    document.querySelectorAll(".open-ws").forEach((b) =>
-      b.addEventListener("click", () => openWorkspace(b.dataset.id))
+      : `<div class="empty-state">No agents registered yet. Once your Business Orchestrator registers agents, they will appear here automatically.</div>`;
+    document.querySelectorAll(".open-ws").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        state.selectedAgentId = btn.dataset.id;
+        $("agentWorkspace").classList.remove("hidden");
+        renderWorkspace();
+      })
     );
-
-    renderTimeline(state.events);
-    renderHistory();
-    renderAlerts();
-    renderWorkspace();
-  }
-
-  function openWorkspace(id) {
-    state.selectedAgentId = id;
-    document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.view === "Agents"));
-    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "viewAgents"));
-    $("agentWorkspace").classList.remove("hidden");
-    renderWorkspace();
   }
 
   function renderWorkspace() {
@@ -120,82 +241,207 @@
     const ag = state.agents.find((a) => a.id === state.selectedAgentId);
     if (!ag) return;
     $("wsTitle").textContent = ag.name;
+    $("wsSubtitle").textContent = `${ag.id} • ${ag.status}`;
     const tasks = state.tasks.filter((t) => t.agent_id === ag.id);
     const arts = state.artifacts.filter((a) => a.agent_id === ag.id);
     const evs = state.events.filter((e) => e.agent_id === ag.id);
+    const verified = arts.find((a) => a.verified);
 
-    if (state.subTab === "liveStatus") {
-      $("wsBody").innerHTML = `
-        <div class="item">
-          <div class="item-top"><span>Status</span><span class="pill ${esc(ag.status)}">${esc(ag.status)}</span></div>
-          <div class="muted">Model: ${esc(ag.model || "unavailable")} | Provider: ${esc(ag.provider || "unavailable")}</div>
-          <div class="muted">Progress: ${ag.progress ?? "unavailable"}</div>
-          <div class="muted">Heartbeat: ${esc(ag.last_heartbeat || "unavailable")}</div>
+    $("wsBody").innerHTML = `
+      <div class="ws-block">
+        <div class="ws-block-title">Live Status</div>
+        <div class="kv-list">
+          <div class="kv"><span>Status</span><span class="pill ${esc(ag.status)}">${esc(ag.status)}</span></div>
+          <div class="kv"><span>Model</span><span>${esc(ag.model || "unavailable")}</span></div>
+          <div class="kv"><span>Provider</span><span>${esc(ag.provider || "unavailable")}</span></div>
+          <div class="kv"><span>Heartbeat</span><span>${esc(ag.last_heartbeat || "unavailable")}</span></div>
         </div>
-        <h3>Tasks (${tasks.length})</h3>
-        <div class="list">${tasks.map((t) => `
-          <div class="item">
-            <div class="item-top"><strong>${esc(t.title)}</strong><span class="pill ${esc(t.status)}">${esc(t.status)}</span></div>
-            <div class="muted">Priority: ${esc(t.priority || "normal")}</div>
-            <div class="row">
-              <button class="btn sm ctrl" data-tid="${esc(t.id)}" data-act="start">Start</button>
-              <button class="btn sm ctrl" data-tid="${esc(t.id)}" data-act="pause">Pause</button>
-              <button class="btn sm ctrl" data-tid="${esc(t.id)}" data-act="resume">Resume</button>
-              <button class="btn sm ctrl" data-tid="${esc(t.id)}" data-act="retry">Retry</button>
-              <button class="btn sm ctrl" data-tid="${esc(t.id)}" data-act="cancel">Cancel</button>
-            </div>
-          </div>`).join("") || `<div class="muted">No tasks assigned.</div>`}</div>`;
-      document.querySelectorAll(".ctrl").forEach((btn) =>
-        btn.addEventListener("click", async () => {
-          const res = await api(`/api/v1/tasks/${btn.dataset.tid}/control`, {
+        ${ag.progress != null ? `<div class="progress-bar" style="margin-top:8px"><div class="progress-fill" style="width:${Math.min(100, Math.max(0, Number(ag.progress)))}%"></div></div>` : ""}
+        <div class="list" style="margin-top:10px">
+          ${tasks.length ? tasks.map((t) => `
+            <div class="item">
+              <div class="item-top"><strong>${esc(t.title)}</strong><span class="pill ${esc(t.status)}">${esc(t.status)}</span></div>
+              <div class="muted">Priority: ${esc(t.priority || "normal")} • Model: ${esc(t.model || "auto")}</div>
+              <div class="btn-group">
+                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="start">Start</button>
+                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="pause">Pause</button>
+                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="resume">Resume</button>
+                <button class="btn sm ctrl-btn" data-tid="${esc(t.id)}" data-act="retry">Retry</button>
+                <button class="btn sm danger ctrl-btn" data-tid="${esc(t.id)}" data-act="cancel">Cancel</button>
+              </div>
+            </div>`).join("") : `<div class="empty-state">No tasks assigned to this agent.</div>`}
+        </div>
+      </div>
+
+      <div class="ws-block">
+        <div class="ws-block-title">Live Work</div>
+        ${verified
+          ? `<iframe class="preview-frame" sandbox="" src="${esc(urlFor(`/preview/${encodeURIComponent(verified.id)}`))}"></iframe>`
+          : `<div class="empty-state">No verified live preview artifact for this agent yet.</div>`}
+        <div class="list" style="margin-top:8px">
+          ${evs.length ? evs.slice(0, 10).map((e) => `<div class="item"><strong>${esc(e.type)}</strong><div class="muted">${esc(e.timestamp)}</div></div>`).join("") : `<div class="empty-state">No execution events yet.</div>`}
+        </div>
+      </div>
+
+      <div class="ws-block">
+        <div class="ws-block-title">Final Result</div>
+        <div class="list">
+          ${arts.length ? arts.map((a) => `
+            <div class="item">
+              <div class="item-top"><strong>${esc(a.id)}</strong><span class="pill ${a.verified ? "verified" : "warning"}">${a.verified ? "verified" : "missing"}</span></div>
+              <div class="muted">${esc(a.path)} • v${esc(a.version)}</div>
+              ${a.verified ? `<div class="btn-group">
+                <a class="btn sm" target="_blank" rel="noopener" href="${esc(urlFor(`/preview/${encodeURIComponent(a.id)}`))}">Preview</a>
+                <a class="btn sm" target="_blank" rel="noopener" href="${esc(urlFor(`/api/v1/artifacts/${encodeURIComponent(a.id)}/download`))}">Download</a>
+              </div>` : ""}
+            </div>`).join("") : `<div class="empty-state">No deliverables registered yet.</div>`}
+        </div>
+      </div>
+    `;
+
+    document.querySelectorAll(".ctrl-btn").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        try {
+          const r = await api(`/api/v1/tasks/${btn.dataset.tid}/control`, {
             method: "POST",
             body: JSON.stringify({ action: btn.dataset.act }),
           });
-          toast(res.ok ? `Task ${btn.dataset.act} OK` : res.error);
+          toast(r.ok ? `Task ${btn.dataset.act} applied` : r.error);
+          loadAll();
+        } catch (err) { toast(err.message); }
+      })
+    );
+  }
+
+  function renderStudio() {
+    const sel = $("studioPreviewSelect");
+    const opts = [`<option value="">Select a product to preview…</option>`].concat(
+      state.products.map((p) => `<option value="${esc(p.id)}" ${p.id === state.previewProductId ? "selected" : ""}>${esc(p.name)} (v${esc(p.current_version)})</option>`)
+    );
+    sel.innerHTML = opts.join("");
+    renderStudioFrame();
+  }
+
+  function renderStudioFrame() {
+    const wrap = $("studioPreviewWrap");
+    if (!state.previewProductId) {
+      wrap.innerHTML = `<div class="empty-state">No product selected. Import an HTML/ZIP project or pick one from the Product Library.</div>`;
+      return;
+    }
+    const src = urlFor(`/studio/preview/${encodeURIComponent(state.previewProductId)}?_=${Date.now()}`);
+    wrap.innerHTML = `<iframe class="preview-frame ${state.previewMode === "mobile" ? "mobile" : ""}" sandbox="" src="${esc(src)}"></iframe>`;
+  }
+
+  function renderModels() {
+    const def = state.models.find((m) => m.is_default);
+    $("defaultModelChip").textContent = `Default: ${def ? def.id : "none"}`;
+    $("ruleAutoFallback").checked = !!state.rules.auto_fallback;
+
+    $("providersList").innerHTML = state.providers.length
+      ? state.providers.map((p) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(p.name)}</strong><span class="pill ${esc(p.enabled ? p.status : "paused")}">${esc(p.enabled ? p.status : "disabled")}</span></div>
+          <div class="muted">ID: ${esc(p.id)} • Auth: ${esc(p.auth_status)} • Quota: ${Object.keys(p.quota || {}).length ? esc(JSON.stringify(p.quota)) : "unavailable"}</div>
+          <div class="btn-group">
+            <button class="btn sm prov-toggle" data-id="${esc(p.id)}" data-en="${p.enabled ? "0" : "1"}">${p.enabled ? "Disable" : "Enable"}</button>
+          </div>
+        </div>`).join("")
+      : `<div class="empty-state">No providers configured.</div>`;
+
+    document.querySelectorAll(".prov-toggle").forEach((b) =>
+      b.addEventListener("click", async () => {
+        await api(`/api/v1/providers/${b.dataset.id}/toggle`, { method: "POST", body: JSON.stringify({ enabled: b.dataset.en === "1" }) });
+        toast("Provider updated");
+        loadAll();
+      })
+    );
+
+    $("modelsList").innerHTML = state.models.length
+      ? state.models.map((m) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(m.name)}</strong><span class="pill ${m.is_default ? "verified" : ""}">${m.is_default ? "default" : (m.enabled ? "enabled" : "disabled")}</span></div>
+          <div class="muted">${esc(m.provider_id)} • ${esc((m.capabilities || []).join(", "))} • ${m.is_paid ? "Paid" : "Free"}</div>
+          <div class="btn-group">
+            ${m.is_default ? "" : `<button class="btn sm primary mod-def" data-id="${esc(m.id)}">Set Default</button>`}
+            <button class="btn sm mod-toggle" data-id="${esc(m.id)}" data-en="${m.enabled ? "0" : "1"}">${m.enabled ? "Disable" : "Enable"}</button>
+          </div>
+        </div>`).join("")
+      : `<div class="empty-state">No models registered.</div>`;
+
+    document.querySelectorAll(".mod-def").forEach((b) =>
+      b.addEventListener("click", async () => {
+        await api(`/api/v1/models/${encodeURIComponent(b.dataset.id)}/default`, { method: "POST", body: "{}" });
+        toast(`Default model set to ${b.dataset.id}`);
+        loadAll();
+      })
+    );
+    document.querySelectorAll(".mod-toggle").forEach((b) =>
+      b.addEventListener("click", async () => {
+        await api(`/api/v1/models/${encodeURIComponent(b.dataset.id)}/toggle`, { method: "POST", body: JSON.stringify({ enabled: b.dataset.en === "1" }) });
+        toast("Model updated");
+        loadAll();
+      })
+    );
+
+    $("modProvider").innerHTML = state.providers.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+    $("switchesList").innerHTML = state.switches.length
+      ? state.switches.map((s) => `<div class="item"><strong>${esc(s.from_model || "none")} → ${esc(s.to_model)}</strong><div class="muted">${esc(s.reason)} • ${esc(s.timestamp)}</div></div>`).join("")
+      : `<div class="empty-state">No fallback switches recorded.</div>`;
+  }
+
+  function renderProducts() {
+    const cat = $("prodCatFilter").value;
+    const list = cat ? state.products.filter((p) => p.category === cat) : state.products;
+    $("productsList").innerHTML = list.length
+      ? list.map((p) => `
+        <div class="item">
+          <div class="item-top"><strong>${esc(p.name)}</strong><span class="pill">${esc(p.category)} • v${esc(p.current_version)}</span></div>
+          <div class="muted">QA: ${esc(p.qa_status)} • Approval: ${esc(p.approval_status)}</div>
+          <div class="btn-group">
+            <button class="btn sm primary prod-prev" data-id="${esc(p.id)}">Open Preview</button>
+            <a class="btn sm" target="_blank" rel="noopener" href="${esc(urlFor(`/api/v1/products/${encodeURIComponent(p.id)}/download`))}">Download</a>
+            <button class="btn sm danger prod-arch" data-id="${esc(p.id)}">Archive</button>
+          </div>
+        </div>`).join("")
+      : `<div class="empty-state">No products found in this category.</div>`;
+    document.querySelectorAll(".prod-prev").forEach((b) =>
+      b.addEventListener("click", () => {
+        state.previewProductId = b.dataset.id;
+        goView("Studio");
+        renderStudio();
+      })
+    );
+    document.querySelectorAll(".prod-arch").forEach((b) =>
+      b.addEventListener("click", () =>
+        showConfirm("Archive Product", "Archive this product from the active library? Version history is preserved.", async () => {
+          await api(`/api/v1/products/${encodeURIComponent(b.dataset.id)}/archive`, { method: "POST", body: JSON.stringify({ archived: true }) });
+          toast("Product archived");
           loadAll();
         })
-      );
-    } else if (state.subTab === "liveWork") {
-      const firstVerified = arts.find((a) => a.verified);
-      $("wsBody").innerHTML = `
-        <div class="row">
-          <button class="btn sm" id="pvDesk">Desktop Preview</button>
-          <button class="btn sm" id="pvMob">Mobile Preview</button>
-        </div>
-        ${firstVerified
-          ? `<iframe class="preview-frame ${state.previewMode === "mobile" ? "mobile" : ""}" sandbox="" src="/preview/${encodeURIComponent(firstVerified.id)}"></iframe>`
-          : `<div class="muted">No verified previewable artifact yet.</div>`}
-        <h3>Activity Feed</h3>
-        <div class="list">${evs.slice(0, 20).map((e) => `<div class="item"><strong>${esc(e.type)}</strong><div class="muted">${esc(e.timestamp)}</div></div>`).join("") || `<div class="muted">No events recorded.</div>`}</div>`;
-      if ($("pvDesk")) $("pvDesk").onclick = () => { state.previewMode = "desktop"; renderWorkspace(); };
-      if ($("pvMob")) $("pvMob").onclick = () => { state.previewMode = "mobile"; renderWorkspace(); };
-    } else {
-      $("wsBody").innerHTML = arts.length
-        ? arts.map((a) => `
-          <div class="item">
-            <div class="item-top"><strong>${esc(a.id)}</strong><span class="pill ${a.verified ? "completed" : "warning"}">${a.verified ? "verified" : "missing"}</span></div>
-            <div class="muted">${esc(a.path)} • v${esc(a.version)} • SHA256: ${esc((a.sha256 || "n/a").slice(0, 12))}</div>
-            ${a.verified ? `<div class="row"><a class="btn sm" target="_blank" href="/preview/${encodeURIComponent(a.id)}">Open Preview</a></div>` : ""}
-          </div>`).join("")
-        : `<div class="muted">No final deliverables registered.</div>`;
-    }
+      )
+    );
+  }
+
+  function renderActivity() {
+    renderTimeline(state.events);
+    renderHistory();
   }
 
   function renderTimeline(events) {
     $("timelineList").innerHTML = events.length
-      ? events.map((e) => `<div class="item"><div class="item-top"><strong>${esc(e.type)}</strong><span class="muted">#${e.seq}</span></div><div class="muted">${esc(e.agent_id || "-")} • ${esc(e.timestamp)}</div></div>`).join("")
-      : `<div class="muted">No timeline events yet.</div>`;
+      ? events.map((e) => `<div class="item"><div class="item-top"><strong>${esc(e.type)}</strong><span class="muted">#${e.seq}</span></div><div class="muted">${esc(e.agent_id || "system")} • ${esc(e.timestamp)}</div></div>`).join("")
+      : `<div class="empty-state">No events recorded.</div>`;
   }
 
   function renderHistory() {
     const q = ($("historySearch").value || "").toLowerCase();
-    const filtered = state.tasks.filter((t) => !q || String(t.title).toLowerCase().includes(q));
-    $("historyList").innerHTML = filtered.length
-      ? filtered.map((t) => `<div class="item"><div class="item-top"><strong>${esc(t.title)}</strong><span class="pill ${esc(t.status)}">${esc(t.status)}</span></div><div class="muted">${esc(t.agent_id || "-")} • ${esc(t.created_at)}</div></div>`).join("")
-      : `<div class="muted">No tasks found.</div>`;
+    const list = state.tasks.filter((t) => !q || `${t.title} ${t.status}`.toLowerCase().includes(q));
+    $("historyList").innerHTML = list.length
+      ? list.map((t) => `<div class="item"><div class="item-top"><strong>${esc(t.title)}</strong><span class="pill ${esc(t.status)}">${esc(t.status)}</span></div><div class="muted">${esc(t.agent_id || "-")} • ${esc(t.created_at)}</div></div>`).join("")
+      : `<div class="empty-state">No matching tasks found.</div>`;
     $("decisionsList").innerHTML = state.decisions.length
       ? state.decisions.map((d) => `<div class="item"><strong>${esc(d.summary)}</strong><div class="muted">${esc(d.rationale || "")}</div></div>`).join("")
-      : `<div class="muted">No decision summaries recorded.</div>`;
+      : `<div class="empty-state">No decision summaries recorded.</div>`;
   }
 
   function renderAlerts() {
@@ -206,63 +452,211 @@
           <div class="muted">${esc(a.message)}</div>
           ${a.acked ? `<span class="muted">Acknowledged</span>` : `<button class="btn sm ack-alert" data-id="${a.id}">Acknowledge</button>`}
         </div>`).join("")
-      : `<div class="muted">No alerts.</div>`;
+      : `<div class="empty-state">No alerts.</div>`;
     document.querySelectorAll(".ack-alert").forEach((b) =>
       b.addEventListener("click", async () => {
         await api("/api/v1/alerts/ack", { method: "POST", body: JSON.stringify({ id: Number(b.dataset.id) }) });
+        toast("Alert acknowledged");
         loadAll();
       })
     );
     $("recoveriesList").innerHTML = state.recoveries.length
       ? state.recoveries.map((r) => `<div class="item"><div class="item-top"><strong>${esc(r.category)}</strong><span class="pill">${esc(r.status)}</span></div><div class="muted">${esc(r.action)} • attempt ${r.attempt_number}</div></div>`).join("")
-      : `<div class="muted">No recovery attempts logged.</div>`;
+      : `<div class="empty-state">No recovery attempts logged.</div>`;
   }
 
-  // Event bindings
-  document.querySelectorAll(".nav-btn").forEach((b) =>
-    b.addEventListener("click", () => {
-      document.querySelectorAll(".nav-btn").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view${b.dataset.view}`));
-    })
-  );
-  document.querySelectorAll(".subtab").forEach((b) =>
-    b.addEventListener("click", () => {
-      document.querySelectorAll(".subtab").forEach((x) => x.classList.remove("active"));
-      b.classList.add("active");
-      state.subTab = b.dataset.sub;
-      renderWorkspace();
-    })
-  );
+  function renderDiagnostics() {
+    $("diagStatus").innerHTML = `
+      <div class="kv"><span>Bridge URL</span><span>${esc(urlFor("/api/v1/health"))}</span></div>
+      <div class="kv"><span>Reachable</span><span class="pill ${state.connected ? "ok" : "err"}">${state.connected ? "yes" : "no"}</span></div>
+      <div class="kv"><span>Authenticated</span><span class="pill ${state.authOk ? "ok" : "warning"}">${state.authOk ? "yes" : "no"}</span></div>
+      <div class="kv"><span>Adapter</span><span>${esc(state.health?.orchestrator?.adapter || "unavailable")}</span></div>
+      <div class="kv"><span>Last Error</span><span class="muted">${esc(state.lastError || "none")}</span></div>
+    `;
+  }
+
+  function appendConsoleLog(label, text) {
+    const log = $("consoleOutput");
+    const div = document.createElement("div");
+    div.className = "log-entry";
+    div.textContent = `[${new Date().toLocaleTimeString()}] ${label}\n${text}`;
+    log.prepend(div);
+  }
+
+  async function runConsoleCommand(raw) {
+    const cmd = raw.trim().toLowerCase();
+    if (!cmd) return;
+    if (/(deploy|publish|payment|delete|send message)/.test(cmd)) {
+      showConfirm("Approval Required", `Command "${raw}" may cause external/destructive effects. Continue only with explicit approval.`, async () => {
+        try {
+          const r = await api("/api/v1/commands", { method: "POST", body: JSON.stringify({ command: cmd.split(" ")[0] }) });
+          appendConsoleLog(raw, JSON.stringify(r, null, 2));
+        } catch (err) { appendConsoleLog(raw, err.message); }
+      });
+      return;
+    }
+    try {
+      if (cmd.includes("health")) {
+        const h = await fetch(urlFor("/api/v1/health")).then((r) => r.json());
+        appendConsoleLog(raw, JSON.stringify(h, null, 2));
+      } else if (cmd.includes("list agent")) {
+        appendConsoleLog(raw, state.agents.length ? state.agents.map((a) => `${a.name} (${a.status})`).join("\n") : "No agents registered.");
+      } else if (cmd.includes("failed task")) {
+        const f = state.tasks.filter((t) => t.status === "failed");
+        appendConsoleLog(raw, f.length ? f.map((t) => `${t.id}: ${t.title}`).join("\n") : "No failed tasks.");
+      } else if (cmd.includes("pause")) {
+        const run = state.tasks.filter((t) => t.status === "running");
+        for (const t of run) await api(`/api/v1/tasks/${t.id}/control`, { method: "POST", body: JSON.stringify({ action: "pause" }) });
+        appendConsoleLog(raw, `Paused ${run.length} running task(s).`);
+        loadAll();
+      } else if (cmd.includes("resume")) {
+        const ps = state.tasks.filter((t) => t.status === "paused");
+        for (const t of ps) await api(`/api/v1/tasks/${t.id}/control`, { method: "POST", body: JSON.stringify({ action: "resume" }) });
+        appendConsoleLog(raw, `Resumed ${ps.length} paused task(s).`);
+        loadAll();
+      } else {
+        const r = await api("/api/v1/commands", { method: "POST", body: JSON.stringify({ command: cmd }) });
+        appendConsoleLog(raw, JSON.stringify(r, null, 2));
+      }
+    } catch (err) { appendConsoleLog(raw, err.message); }
+  }
+
+  // Bind navigation & actions
+  document.querySelectorAll(".nav-btn[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
+  document.querySelectorAll(".link-btn[data-go]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.go)));
+  document.querySelectorAll(".sheet-item[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
+  $("moreNavBtn").onclick = () => $("moreSheet").classList.remove("hidden");
+  $("closeSheetBtn").onclick = () => $("moreSheet").classList.add("hidden");
+  $("openSettingsTopBtn").onclick = () => goView("Settings");
+  $("bannerActionBtn").onclick = () => goView("Settings");
   $("wsCloseBtn").onclick = () => $("agentWorkspace").classList.add("hidden");
   $("themeBtn").onclick = () => {
     const html = document.documentElement;
     html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
   };
   $("refreshBtn").onclick = loadAll;
-  $("authBtn").onclick = () => $("authModal").classList.remove("hidden");
-  $("closeAuthBtn").onclick = () => $("authModal").classList.add("hidden");
-  $("saveTokenBtn").onclick = () => {
-    state.token = $("tokenInput").value.trim();
-    sessionStorage.setItem("bridge_token", state.token);
-    $("authModal").classList.add("hidden");
+  $("confirmCancelBtn").onclick = () => { state.pendingConfirm = null; $("confirmModal").classList.add("hidden"); };
+  $("confirmOkBtn").onclick = async () => {
+    const fn = state.pendingConfirm;
+    state.pendingConfirm = null;
+    $("confirmModal").classList.add("hidden");
+    if (fn) await fn();
+  };
+
+  $("scanStuckBtn").onclick = async () => {
+    try {
+      const r = await api("/api/v1/stuck");
+      const list = r.stuck_agents || [];
+      $("stuckList").innerHTML = list.length
+        ? list.map((s) => `<div class="item"><strong>${esc(s.name)}</strong><div class="muted">${esc(s.suspected_cause)} — ${esc(s.suggestion)}</div></div>`).join("")
+        : `<div class="empty-state">All running agents have healthy heartbeats.</div>`;
+    } catch (err) { toast(err.message); }
+  };
+
+  $("studioImportForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $("impSubmitBtn");
+    btn.disabled = true;
+    try {
+      const file = $("impFile").files[0];
+      const payload = {
+        name: $("impName").value.trim(),
+        category: $("impCategory").value,
+        version: $("impVersion").value.trim() || "1.0.0",
+      };
+      if (file) {
+        const isZip = file.name.toLowerCase().endsWith(".zip");
+        payload.kind = isZip ? "zip" : "html";
+        payload.filename = file.name;
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+        payload.content_base64 = btoa(bin);
+      } else {
+        payload.kind = "html";
+        payload.filename = "index.html";
+        payload.content = $("impHtml").value;
+      }
+      const r = await api("/api/v1/studio/import", { method: "POST", body: JSON.stringify(payload) });
+      if (!r.ok) throw new Error(r.error || "Import failed");
+      state.previewProductId = r.product.id;
+      toast("Imported into Product Library");
+      $("studioImportForm").reset();
+      await loadAll();
+    } catch (err) { toast(err.message); }
+    finally { btn.disabled = false; }
+  };
+
+  $("studioPreviewSelect").onchange = (e) => { state.previewProductId = e.target.value; renderStudioFrame(); };
+  $("pvDesktopBtn").onclick = () => { state.previewMode = "desktop"; $("pvDesktopBtn").classList.add("active"); $("pvMobileBtn").classList.remove("active"); renderStudioFrame(); };
+  $("pvMobileBtn").onclick = () => { state.previewMode = "mobile"; $("pvMobileBtn").classList.add("active"); $("pvDesktopBtn").classList.remove("active"); renderStudioFrame(); };
+  $("pvReloadBtn").onclick = renderStudioFrame;
+
+  $("saveRulesBtn").onclick = async () => {
+    await api("/api/v1/routing/rules", { method: "POST", body: JSON.stringify({ auto_fallback: $("ruleAutoFallback").checked }) });
+    toast("Routing rules saved");
     loadAll();
   };
-  $("scanStuckBtn").onclick = async () => {
-    const res = await api("/api/v1/stuck");
-    const list = res.stuck_agents || [];
-    $("stuckList").innerHTML = list.length
-      ? list.map((s) => `<div class="item"><strong>${esc(s.name)}</strong><div class="muted">${esc(s.suspected_cause)} — ${esc(s.suggestion)}</div></div>`).join("")
-      : `<div class="muted">All running agents healthy.</div>`;
+  $("testRouteBtn").onclick = async () => {
+    const r = await api("/api/v1/routing/select", { method: "POST", body: JSON.stringify({ task_type: $("routeProfileSelect").value }) });
+    $("routeResult").textContent = r.selected ? `Selected: ${r.selected.id} (${r.reason})` : `None available (${r.reason})`;
   };
+  $("addProviderForm").onsubmit = async (e) => {
+    e.preventDefault();
+    await api("/api/v1/providers", { method: "POST", body: JSON.stringify({ id: $("provId").value.trim(), name: $("provName").value.trim(), status: "configured" }) });
+    toast("Provider saved");
+    $("addProviderForm").reset();
+    loadAll();
+  };
+  $("addModelForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const caps = $("modCaps").value.split(",").map((s) => s.trim()).filter(Boolean);
+    await api("/api/v1/models", { method: "POST", body: JSON.stringify({ id: $("modId").value.trim(), provider_id: $("modProvider").value, name: $("modId").value.trim(), capabilities: caps, is_paid: $("modPaid").checked }) });
+    toast("Model registered");
+    $("addModelForm").reset();
+    loadAll();
+  };
+
+  $("prodCatFilter").onchange = renderProducts;
+  $("consoleForm").onsubmit = (e) => { e.preventDefault(); runConsoleCommand($("consoleInput").value); $("consoleInput").value = ""; };
+  document.querySelectorAll(".chip-btn[data-cmd]").forEach((b) => b.addEventListener("click", () => runConsoleCommand(b.dataset.cmd)));
+
   $("tlFilterBtn").onclick = async () => {
     const params = new URLSearchParams();
     if ($("tlAgentFilter").value.trim()) params.set("agent_id", $("tlAgentFilter").value.trim());
     if ($("tlTypeFilter").value.trim()) params.set("type", $("tlTypeFilter").value.trim());
-    const res = await api(`/api/v1/timeline?${params.toString()}`);
-    renderTimeline(res.events || []);
+    const r = await api(`/api/v1/timeline?${params.toString()}`);
+    renderTimeline(r.events || []);
   };
   $("historySearch").oninput = renderHistory;
+
+  $("diagForm").onsubmit = async (e) => {
+    e.preventDefault();
+    const r = await api("/api/v1/recoveries/diagnose", { method: "POST", body: JSON.stringify({ error_message: $("diagError").value.trim() }) });
+    $("diagResult").textContent = `${r.plan.category} → ${r.plan.action} (retry: ${r.plan.should_retry})`;
+    loadAll();
+  };
+
+  $("settingsForm").onsubmit = (e) => {
+    e.preventDefault();
+    state.baseUrl = $("cfgBaseUrl").value.trim();
+    localStorage.setItem("bridge_base_url", state.baseUrl);
+    const tok = $("cfgToken").value.trim();
+    if (tok) {
+      state.token = tok;
+      sessionStorage.setItem("bridge_token", tok);
+      $("cfgToken").value = "";
+    }
+    toast("Reconnecting…");
+    loadAll();
+  };
+  $("disconnectBtn").onclick = () => {
+    state.token = "";
+    sessionStorage.removeItem("bridge_token");
+    toast("Session token cleared");
+    loadAll();
+  };
 
   loadAll();
 })();

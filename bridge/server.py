@@ -129,13 +129,13 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             # Mobile-first Control Center UI (static shell, contains zero secrets)
-            if path in ("/", "/ui", "/ui/", "/ui/index.html"):
+            if path in ("/", "/index.html", "/ui", "/ui/", "/ui/index.html"):
                 self._serve_file(UI_DIR / "index.html", "text/html; charset=utf-8")
                 return
-            if path == "/ui/styles.css":
+            if path in ("/styles.css", "/ui/styles.css"):
                 self._serve_file(UI_DIR / "styles.css", "text/css; charset=utf-8")
                 return
-            if path == "/ui/app.js":
+            if path in ("/app.js", "/ui/app.js"):
                 self._serve_file(UI_DIR / "app.js", "application/javascript; charset=utf-8")
                 return
 

@@ -3,125 +3,430 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>AI Company Live Control Center</title>
-  <link rel="stylesheet" href="/ui/styles.css" />
+  <meta name="theme-color" content="#090d16" />
+  <title>AI Company Command Center</title>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <span class="dot" id="healthDot"></span>
-      <div>
-        <h1>Control Center</h1>
-        <small id="healthLabel">Connecting…</small>
-      </div>
-    </div>
-    <div class="top-actions">
-      <button class="icon-btn" id="themeBtn" title="Toggle theme">◐</button>
-      <button class="icon-btn" id="refreshBtn" title="Refresh">↻</button>
-      <button class="icon-btn" id="authBtn" title="Bridge Token">🔑</button>
-    </div>
-  </header>
-
-  <main class="content" id="viewRoot">
-    <!-- Auth modal -->
-    <section class="modal hidden" id="authModal">
-      <div class="modal-card">
-        <h2>Connect to Bridge</h2>
-        <p class="muted">Enter your local <code>BRIDGE_API_TOKEN</code> (stored only in sessionStorage).</p>
-        <input type="password" id="tokenInput" placeholder="Bearer token…" autocomplete="off" />
-        <div class="row">
-          <button class="btn primary" id="saveTokenBtn">Connect</button>
-          <button class="btn" id="closeAuthBtn">Cancel</button>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L2 7l10 5 10-5-10-5z"/>
+            <path d="M2 17l10 5 10-5"/>
+            <path d="M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Command Center</h1>
+          <div class="conn-pill" id="connPill">
+            <span class="status-dot" id="healthDot"></span>
+            <span id="healthLabel">Checking Bridge…</span>
+          </div>
         </div>
       </div>
-    </section>
-
-    <section id="viewCommand" class="view active">
-      <div class="kpi-grid" id="kpiGrid"></div>
-      <div class="card">
-        <div class="card-head">
-          <h2>System Health &amp; Stuck Detection</h2>
-          <button class="btn sm" id="scanStuckBtn">Scan Stuck</button>
-        </div>
-        <div id="stuckList" class="muted">Tap "Scan Stuck" to check running agent heartbeats.</div>
+      <div class="top-actions">
+        <button class="icon-btn" id="themeBtn" aria-label="Toggle theme" title="Toggle theme">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="refreshBtn" aria-label="Refresh data" title="Refresh">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+        <button class="icon-btn" id="openSettingsTopBtn" aria-label="Connection settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+        </button>
       </div>
-      <div class="card">
-        <div class="card-head">
-          <h2>Active Agents</h2>
-          <span class="badge" id="agentCountBadge">0</span>
-        </div>
-        <div id="dashboardAgents" class="list"></div>
-      </div>
-    </section>
+    </header>
 
-    <section id="viewAgents" class="view">
-      <div class="card">
-        <div class="card-head">
-          <h2>Registered Agents</h2>
+    <main class="content" id="viewRoot">
+      <!-- Auth / Connection banner shown when disconnected or unauthenticated -->
+      <div class="banner hidden" id="connBanner">
+        <div class="banner-body">
+          <strong id="bannerTitle">Bridge Disconnected</strong>
+          <p id="bannerText">Configure your Orchestrator Bridge URL and session token in Settings to load live data.</p>
+        </div>
+        <button class="btn primary sm" id="bannerActionBtn">Configure</button>
+      </div>
+
+      <!-- 1. HOME / DASHBOARD -->
+      <section id="viewHome" class="view active">
+        <div class="section-head">
+          <h2>Company Overview</h2>
+          <span class="chip" id="adapterChip">Adapter: unknown</span>
+        </div>
+        <div class="kpi-grid" id="kpiGrid"></div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Operational Health</h3>
+            <button class="btn sm" id="scanStuckBtn">Scan Stuck Agents</button>
+          </div>
+          <div id="stuckList" class="empty-state">No scan executed yet. Tap "Scan Stuck Agents" to inspect active heartbeats.</div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Active Agents</h3>
+              <button class="link-btn" data-go="Agents">View all</button>
+            </div>
+            <div id="dashboardAgents" class="list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Provider Health</h3>
+              <button class="link-btn" data-go="Models">Manage</button>
+            </div>
+            <div id="dashboardProviders" class="list"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h3>Recent Activity</h3>
+              <button class="link-btn" data-go="Activity">Timeline</button>
+            </div>
+            <div id="dashboardActivity" class="list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h3>Important Alerts</h3>
+              <button class="link-btn" data-go="Alerts">All alerts</button>
+            </div>
+            <div id="dashboardAlerts" class="list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. AGENTS -->
+      <section id="viewAgents" class="view">
+        <div class="section-head">
+          <h2>Agents &amp; Workspaces</h2>
           <span class="badge" id="agentsTotalBadge">0</span>
         </div>
-        <div id="agentsList" class="list"></div>
-      </div>
-
-      <div class="card hidden" id="agentWorkspace">
-        <div class="card-head">
-          <h2 id="wsTitle">Agent Workspace</h2>
-          <button class="btn sm" id="wsCloseBtn">Close</button>
+        <div class="card">
+          <div id="agentsList" class="list"></div>
         </div>
-        <div class="subtabs">
-          <button class="subtab active" data-sub="liveStatus">Live Status</button>
-          <button class="subtab" data-sub="liveWork">Live Work</button>
-          <button class="subtab" data-sub="finalResult">Final Result</button>
+        <div class="card hidden" id="agentWorkspace">
+          <div class="card-head">
+            <div>
+              <h3 id="wsTitle">Agent Workspace</h3>
+              <span class="muted" id="wsSubtitle"></span>
+            </div>
+            <button class="btn sm" id="wsCloseBtn">Close</button>
+          </div>
+          <div class="workspace-stack" id="wsBody"></div>
         </div>
-        <div id="wsBody"></div>
-      </div>
-    </section>
+      </section>
 
-    <section id="viewTimeline" class="view">
-      <div class="card">
-        <div class="card-head"><h2>Company Timeline</h2></div>
-        <div class="row">
-          <input id="tlAgentFilter" placeholder="Filter agent ID…" />
-          <input id="tlTypeFilter" placeholder="Event type…" />
-          <button class="btn sm" id="tlFilterBtn">Filter</button>
+      <!-- 3. BUILD STUDIO -->
+      <section id="viewStudio" class="view">
+        <div class="section-head">
+          <h2>Live Building Studio</h2>
+          <span class="chip">Sandboxed Preview</span>
         </div>
-        <div id="timelineList" class="list"></div>
-      </div>
-    </section>
+        <div class="card">
+          <div class="card-head"><h3>Import HTML or ZIP Project</h3></div>
+          <form id="studioImportForm" class="form-grid">
+            <div class="field">
+              <label for="impName">Product Name</label>
+              <input id="impName" placeholder="e.g. Landing Page v1" required />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="impCategory">Category</label>
+                <select id="impCategory">
+                  <option value="websites">Websites</option>
+                  <option value="applications">Applications</option>
+                  <option value="saas">SaaS</option>
+                  <option value="software">Software</option>
+                  <option value="reports">Reports</option>
+                  <option value="other">Other</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="impVersion">Version</label>
+                <input id="impVersion" value="1.0.0" required />
+              </div>
+            </div>
+            <div class="field">
+              <label for="impFile">Select .html or .zip File</label>
+              <input id="impFile" type="file" accept=".html,.htm,.zip" />
+            </div>
+            <div class="field">
+              <label for="impHtml">Or Paste HTML Markup</label>
+              <textarea id="impHtml" rows="4" placeholder="<!doctype html><h1>Hello</h1>"></textarea>
+            </div>
+            <button class="btn primary" type="submit" id="impSubmitBtn">Import &amp; Preview</button>
+          </form>
+        </div>
 
-    <section id="viewHistory" class="view">
-      <div class="card">
-        <div class="card-head"><h2>Task History</h2></div>
-        <input id="historySearch" placeholder="Search tasks…" />
-        <div id="historyList" class="list"></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>Decision Inspector</h2></div>
-        <div id="decisionsList" class="list"></div>
-      </div>
-    </section>
+        <div class="card">
+          <div class="card-head">
+            <h3>Interactive Preview</h3>
+            <div class="btn-group">
+              <button class="btn sm active" id="pvDesktopBtn">Desktop</button>
+              <button class="btn sm" id="pvMobileBtn">Mobile</button>
+              <button class="btn sm" id="pvReloadBtn">Reload</button>
+            </div>
+          </div>
+          <div class="field">
+            <select id="studioPreviewSelect">
+              <option value="">Select a product to preview…</option>
+            </select>
+          </div>
+          <div id="studioPreviewWrap" class="preview-wrap">
+            <div class="empty-state">No product selected. Import an HTML/ZIP project or pick one from the Product Library.</div>
+          </div>
+        </div>
+      </section>
 
-    <section id="viewAlerts" class="view">
-      <div class="card">
-        <div class="card-head"><h2>Alerts &amp; Self-Healing</h2></div>
-        <div id="alertsList" class="list"></div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>Recovery Log</h2></div>
-        <div id="recoveriesList" class="list"></div>
-      </div>
-    </section>
-  </main>
+      <!-- 4. MODELS & PROVIDERS -->
+      <section id="viewModels" class="view">
+        <div class="section-head">
+          <h2>Models &amp; Providers</h2>
+          <span class="chip" id="defaultModelChip">Default: none</span>
+        </div>
 
-  <nav class="bottom-nav">
-    <button class="nav-btn active" data-view="Command">Command</button>
-    <button class="nav-btn" data-view="Agents">Agents</button>
-    <button class="nav-btn" data-view="Timeline">Timeline</button>
-    <button class="nav-btn" data-view="History">History</button>
-    <button class="nav-btn" data-view="Alerts">Alerts</button>
-  </nav>
+        <div class="card">
+          <div class="card-head"><h3>Routing Rules &amp; Profile Test</h3></div>
+          <div class="field-row">
+            <label class="toggle-label">
+              <input type="checkbox" id="ruleAutoFallback" checked />
+              <span>Automatic Fallback</span>
+            </label>
+            <button class="btn sm" id="saveRulesBtn">Save Rules</button>
+          </div>
+          <div class="field-row">
+            <select id="routeProfileSelect">
+              <option value="fast">Fast &amp; low-token</option>
+              <option value="coding">Coding &amp; debugging</option>
+              <option value="research">Research &amp; analysis</option>
+              <option value="reasoning">Complex reasoning</option>
+              <option value="content">Content &amp; creative</option>
+              <option value="default">General default</option>
+            </select>
+            <button class="btn primary sm" id="testRouteBtn">Select Model</button>
+          </div>
+          <div id="routeResult" class="empty-state">Choose a task profile to query the real routing engine.</div>
+        </div>
 
-  <div class="toast hidden" id="toast"></div>
-  <script src="/ui/app.js"></script>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h3>Configured Providers</h3></div>
+            <div id="providersList" class="list"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Model Catalog</h3></div>
+            <div id="modelsList" class="list"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Add Provider / Custom Model</h3></div>
+          <form id="addProviderForm" class="form-grid">
+            <div class="field-row">
+              <input id="provId" placeholder="Provider ID (e.g. ollama)" required />
+              <input id="provName" placeholder="Display Name" required />
+            </div>
+            <button class="btn sm" type="submit">Add / Update Provider</button>
+          </form>
+          <hr class="divider" />
+          <form id="addModelForm" class="form-grid">
+            <div class="field-row">
+              <input id="modId" placeholder="Model ID" required />
+              <select id="modProvider"></select>
+            </div>
+            <div class="field-row">
+              <input id="modCaps" placeholder="Capabilities (fast,coding)" value="general" />
+              <label class="toggle-label"><input type="checkbox" id="modPaid" /><span>Paid</span></label>
+            </div>
+            <button class="btn primary sm" type="submit">Register Model</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Recent Model Switches</h3></div>
+          <div id="switchesList" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 5. PRODUCT LIBRARY -->
+      <section id="viewProducts" class="view">
+        <div class="section-head">
+          <h2>Product Library</h2>
+          <select id="prodCatFilter" class="inline-select">
+            <option value="">All categories</option>
+            <option value="websites">Websites</option>
+            <option value="applications">Applications</option>
+            <option value="saas">SaaS</option>
+            <option value="software">Software</option>
+            <option value="reports">Reports</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div class="card">
+          <div id="productsList" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 6. COMMAND CONSOLE -->
+      <section id="viewConsole" class="view">
+        <div class="section-head">
+          <h2>Command Console</h2>
+          <span class="chip">Validated &amp; Audited</span>
+        </div>
+        <div class="card">
+          <form id="consoleForm" class="console-bar">
+            <input id="consoleInput" placeholder="e.g. show company health, pause all running tasks, retry failed…" autocomplete="off" />
+            <button class="btn primary" type="submit">Run</button>
+          </form>
+          <div class="quick-chips">
+            <button class="chip-btn" data-cmd="show company health">Health</button>
+            <button class="chip-btn" data-cmd="list agents">List agents</button>
+            <button class="chip-btn" data-cmd="show failed tasks">Failed tasks</button>
+            <button class="chip-btn" data-cmd="pause all running tasks">Pause running</button>
+            <button class="chip-btn" data-cmd="resume paused tasks">Resume paused</button>
+            <button class="chip-btn" data-cmd="ping">Ping Bridge</button>
+          </div>
+          <div id="consoleOutput" class="console-log"></div>
+        </div>
+      </section>
+
+      <!-- 7. ACTIVITY & HISTORY -->
+      <section id="viewActivity" class="view">
+        <div class="section-head"><h2>Activity &amp; Task History</h2></div>
+        <div class="card">
+          <div class="card-head"><h3>Company Timeline</h3></div>
+          <div class="field-row">
+            <input id="tlAgentFilter" placeholder="Filter agent ID…" />
+            <input id="tlTypeFilter" placeholder="Event type…" />
+            <button class="btn sm" id="tlFilterBtn">Filter</button>
+          </div>
+          <div id="timelineList" class="list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Task History</h3></div>
+          <input id="historySearch" placeholder="Search tasks by title or status…" />
+          <div id="historyList" class="list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Decision Inspector</h3></div>
+          <div id="decisionsList" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 8. ALERTS & RECOVERY -->
+      <section id="viewAlerts" class="view">
+        <div class="section-head"><h2>Alerts &amp; Self-Healing</h2></div>
+        <div class="card">
+          <div class="card-head"><h3>Active &amp; Recent Alerts</h3></div>
+          <div id="alertsList" class="list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Recovery Log</h3></div>
+          <div id="recoveriesList" class="list"></div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Run Failure Diagnosis</h3></div>
+          <form id="diagForm" class="form-grid">
+            <input id="diagError" placeholder="Paste error message (e.g. HTTP 429 rate limit)…" required />
+            <button class="btn primary sm" type="submit">Diagnose Safely</button>
+          </form>
+          <div id="diagResult" class="empty-state">No diagnosis run yet.</div>
+        </div>
+      </section>
+
+      <!-- 9. SETTINGS & CONNECTION -->
+      <section id="viewSettings" class="view">
+        <div class="section-head"><h2>Settings &amp; Connection</h2></div>
+        <div class="card">
+          <div class="card-head"><h3>Orchestrator Bridge</h3></div>
+          <form id="settingsForm" class="form-grid">
+            <div class="field">
+              <label for="cfgBaseUrl">Bridge Base URL</label>
+              <input id="cfgBaseUrl" placeholder="http://127.0.0.1:8787" />
+              <small class="muted">When served directly by the Bridge, leave blank to use current origin. Inside the Android APK, enter your reachable Bridge URL.</small>
+            </div>
+            <div class="field">
+              <label for="cfgToken">Bridge API Token (sessionStorage only)</label>
+              <input id="cfgToken" type="password" placeholder="Paste BRIDGE_API_TOKEN…" autocomplete="off" />
+            </div>
+            <div class="btn-group">
+              <button class="btn primary" type="submit">Save &amp; Connect</button>
+              <button class="btn" type="button" id="disconnectBtn">Clear Token</button>
+            </div>
+          </form>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Diagnostics</h3></div>
+          <div id="diagStatus" class="kv-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Primary Android Bottom Nav -->
+    <nav class="bottom-nav" aria-label="Primary navigation">
+      <button class="nav-btn active" data-view="Home">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 10.5L12 3l9 7.5V21a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+        <span>Home</span>
+      </button>
+      <button class="nav-btn" data-view="Agents">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="8" width="18" height="12" rx="2"/><circle cx="9" cy="14" r="1.5"/><circle cx="15" cy="14" r="1.5"/><path d="M12 2v6M8 2h8"/></svg>
+        <span>Agents</span>
+      </button>
+      <button class="nav-btn" data-view="Studio">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg>
+        <span>Studio</span>
+      </button>
+      <button class="nav-btn" data-view="Models">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 0 1 4 4v2h2a4 4 0 0 1 0 8h-2v2a4 4 0 0 1-8 0v-2H6a4 4 0 0 1 0-8h2V6a4 4 0 0 1 4-4z"/></svg>
+        <span>Models</span>
+      </button>
+      <button class="nav-btn" id="moreNavBtn">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
+        <span>More</span>
+      </button>
+    </nav>
+
+    <!-- More navigation bottom sheet -->
+    <div class="sheet-backdrop hidden" id="moreSheet">
+      <div class="sheet">
+        <div class="sheet-handle"></div>
+        <h3>More Sections</h3>
+        <div class="sheet-grid">
+          <button class="sheet-item" data-view="Products">Product Library</button>
+          <button class="sheet-item" data-view="Console">Command Console</button>
+          <button class="sheet-item" data-view="Activity">Activity &amp; History</button>
+          <button class="sheet-item" data-view="Alerts">Alerts &amp; Recovery</button>
+          <button class="sheet-item" data-view="Settings">Settings</button>
+        </div>
+        <button class="btn full" id="closeSheetBtn">Close</button>
+      </div>
+    </div>
+
+    <!-- Confirmation modal -->
+    <div class="modal hidden" id="confirmModal">
+      <div class="modal-card">
+        <h3 id="confirmTitle">Confirm Action</h3>
+        <p class="muted" id="confirmText"></p>
+        <div class="btn-group end">
+          <button class="btn" id="confirmCancelBtn">Cancel</button>
+          <button class="btn danger" id="confirmOkBtn">Confirm</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast hidden" id="toast" role="status"></div>
+  </div>
+  <script src="./app.js"></script>
 </body>
 </html>

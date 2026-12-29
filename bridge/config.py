@@ -24,6 +24,11 @@ class BridgeConfig:
             "http://localhost:3000",
             "http://127.0.0.1:5173",
             "http://localhost:5173",
+            "http://127.0.0.1:8787",
+            "http://localhost:8787",
+            "https://localhost",
+            "http://localhost",
+            "capacitor://localhost",
         ]
     )
     rate_limit_per_min: int = 120
@@ -45,6 +50,11 @@ class BridgeConfig:
                 "http://localhost:3000",
                 "http://127.0.0.1:5173",
                 "http://localhost:5173",
+                "http://127.0.0.1:8787",
+                "http://localhost:8787",
+                "https://localhost",
+                "http://localhost",
+                "capacitor://localhost",
             ]
         )
         return cls(
