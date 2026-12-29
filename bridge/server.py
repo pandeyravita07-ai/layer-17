@@ -1,0 +1,531 @@
+"""HTTP/REST + SSE server for Orchestrator Bridge (localhost-bound)."""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import threading
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__
+from .adapter import OrchestratorAdapter, build_adapter
+from .config import BridgeConfig
+from .security import RateLimiter, classify_command, is_origin_allowed, verify_bearer_token
+from .self_healing import decide_recovery, detect_stuck_agents
+from .storage import BridgeStorage, utc_now_iso
+
+UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+class BridgeApp:
+    """Container holding Bridge config, storage, adapter, and rate limiter."""
+
+    def __init__(self, config: BridgeConfig, adapter: OrchestratorAdapter | None = None) -> None:
+        self.config = config
+        self.config.ensure_initialized()
+        self.storage = BridgeStorage(self.config.db_path)
+        self.adapter = adapter or build_adapter(self.config.orchestrator_url)
+        self.rate_limiter = RateLimiter(self.config.rate_limit_per_min)
+        self.started_at = utc_now_iso()
+
+    def close(self) -> None:
+        self.storage.close()
+
+
+def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
+    class BridgeRequestHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            # Suppress default stderr logging to avoid leaking query/token info.
+            return
+
+        def _set_cors(self) -> None:
+            origin = self.headers.get("Origin")
+            if is_origin_allowed(origin, app.config.allowed_origins):
+                self.send_header("Access-Control-Allow-Origin", origin)  # type: ignore[arg-type]
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Last-Event-ID")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+        def _send_json(self, status: int, body: dict[str, Any]) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self._set_cors()
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any] | None:
+            length_str = self.headers.get("Content-Length", "0")
+            try:
+                length = int(length_str)
+            except ValueError:
+                return None
+            if length < 0 or length > 1024 * 1024:
+                return None
+            if length == 0:
+                return {}
+            try:
+                data = json.loads(self.rfile.read(length).decode("utf-8"))
+                return data if isinstance(data, dict) else None
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                return None
+
+        def _check_auth_and_rate(self) -> bool:
+            client_ip = self.client_address[0] if self.client_address else "unknown"
+            if not app.rate_limiter.allow(client_ip):
+                self._send_json(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    {"ok": False, "error": "rate_limit_exceeded"},
+                )
+                return False
+            if not verify_bearer_token(self.headers.get("Authorization"), app.config.api_token):
+                app.storage.record_audit(
+                    actor=client_ip,
+                    action="auth_check",
+                    status="denied",
+                    target=self.path,
+                )
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"ok": False, "error": "unauthorized"},
+                )
+                return False
+            return True
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self._set_cors()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            # Public health endpoint (non-sensitive only)
+            if path == "/api/v1/health":
+                backend_health = app.adapter.health()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "version": __version__,
+                        "started_at": app.started_at,
+                        "timestamp": utc_now_iso(),
+                        "orchestrator": backend_health,
+                    },
+                )
+                return
+
+            # Mobile-first Control Center UI (static shell, contains zero secrets)
+            if path in ("/", "/ui", "/ui/", "/ui/index.html"):
+                self._serve_file(UI_DIR / "index.html", "text/html; charset=utf-8")
+                return
+            if path == "/ui/styles.css":
+                self._serve_file(UI_DIR / "styles.css", "text/css; charset=utf-8")
+                return
+            if path == "/ui/app.js":
+                self._serve_file(UI_DIR / "app.js", "application/javascript; charset=utf-8")
+                return
+
+            # Isolated sandboxed artifact preview (CSP sandboxed, no Bridge API/token access)
+            if path.startswith("/preview/"):
+                art_id = path.removeprefix("/preview/").strip("/")
+                art = app.storage.get_artifact(art_id)
+                if not art or not art.get("verified"):
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "artifact_not_verified_or_missing"})
+                    return
+                file_path = Path(art["path"])
+                if not file_path.is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "artifact_file_missing"})
+                    return
+                raw = file_path.read_bytes()
+                ctype = mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if not self._check_auth_and_rate():
+                return
+
+            if path == "/api/v1/agents":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "agents": app.storage.list_agents()},
+                )
+                return
+
+            if path.startswith("/api/v1/agents/"):
+                agent_id = path.removeprefix("/api/v1/agents/")
+                agent = app.storage.get_agent(agent_id)
+                if not agent:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "agent_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "agent": agent})
+                return
+
+            if path == "/api/v1/tasks":
+                status_filter = qs.get("status", [None])[0]
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "tasks": app.storage.list_tasks(status=status_filter)},
+                )
+                return
+
+            if path.startswith("/api/v1/tasks/"):
+                task_id = path.removeprefix("/api/v1/tasks/")
+                task = app.storage.get_task(task_id)
+                if not task:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "task_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "task": task})
+                return
+
+            if path == "/api/v1/events":
+                since_raw = qs.get("since", [self.headers.get("Last-Event-ID", "0")])[0]
+                try:
+                    since_seq = int(since_raw)
+                except ValueError:
+                    since_seq = 0
+                events = app.storage.list_events_since(since_seq=since_seq)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "events": events, "last_seq": events[-1]["seq"] if events else since_seq},
+                )
+                return
+
+            if path == "/api/v1/timeline":
+                events = app.storage.list_events_filtered(
+                    agent_id=qs.get("agent_id", [None])[0],
+                    task_id=qs.get("task_id", [None])[0],
+                    event_type=qs.get("type", [None])[0],
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "events": events})
+                return
+
+            if path == "/api/v1/events/stream":
+                self._handle_sse(qs)
+                return
+
+            if path == "/api/v1/artifacts":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "artifacts": app.storage.list_artifacts()},
+                )
+                return
+
+            if path.startswith("/api/v1/artifacts/") and path.endswith("/download"):
+                art_id = path.removeprefix("/api/v1/artifacts/").removesuffix("/download").strip("/")
+                art = app.storage.get_artifact(art_id)
+                if not art or not art.get("verified") or not Path(art["path"]).is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "artifact_not_available"})
+                    return
+                fp = Path(art["path"])
+                raw = fp.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self._set_cors()
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{fp.name}"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/api/v1/audit":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "audit": app.storage.list_audit()},
+                )
+                return
+
+            if path == "/api/v1/recoveries":
+                self._send_json(HTTPStatus.OK, {"ok": True, "recoveries": app.storage.list_recoveries()})
+                return
+
+            if path == "/api/v1/stuck":
+                try:
+                    threshold = int(qs.get("threshold", ["300"])[0])
+                except ValueError:
+                    threshold = 300
+                stuck = detect_stuck_agents(app.storage.list_agents(), inactivity_threshold_sec=threshold)
+                self._send_json(HTTPStatus.OK, {"ok": True, "stuck_agents": stuck})
+                return
+
+            if path == "/api/v1/decisions":
+                self._send_json(HTTPStatus.OK, {"ok": True, "decisions": app.storage.list_decisions()})
+                return
+
+            if path == "/api/v1/alerts":
+                self._send_json(HTTPStatus.OK, {"ok": True, "alerts": app.storage.list_alerts()})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
+
+        def _serve_file(self, file_path: Path, content_type: str) -> None:
+            if not file_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "ui_file_missing"})
+                return
+            raw = file_path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _handle_sse(self, qs: dict[str, list[str]]) -> None:
+            since_raw = self.headers.get("Last-Event-ID") or qs.get("since", ["0"])[0]
+            try:
+                last_seq = int(since_raw)
+            except ValueError:
+                last_seq = 0
+
+            self.send_response(HTTPStatus.OK)
+            self._set_cors()
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            try:
+                # Replay any missed events first.
+                for evt in app.storage.list_events_since(since_seq=last_seq):
+                    frame = f"id: {evt['seq']}\nevent: {evt['type']}\ndata: {json.dumps(evt)}\n\n"
+                    self.wfile.write(frame.encode("utf-8"))
+                    last_seq = evt["seq"]
+                # Send one heartbeat comment and close cleanly in short-lived clients
+                self.wfile.write(f": heartbeat {utc_now_iso()}\n\n".encode("utf-8"))
+                self.wfile.flush()
+            except OSError:
+                return
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            if not self._check_auth_and_rate():
+                return
+
+            body = self._read_json()
+            if body is None:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_json"})
+                return
+
+            actor = self.client_address[0] if self.client_address else "unknown"
+
+            if path == "/api/v1/agents":
+                agent = app.storage.upsert_agent(body)
+                app.storage.record_audit(actor=actor, action="register_agent", status="ok", target=agent["id"])
+                app.storage.publish_event(
+                    {"type": "agent.registered", "agent_id": agent["id"], "payload": {"status": agent["status"]}}
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "agent": agent})
+                return
+
+            if path == "/api/v1/tasks":
+                if not body.get("title"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "title_required"})
+                    return
+                task, created = app.storage.register_task(body)
+                if created:
+                    app.storage.record_audit(actor=actor, action="register_task", status="ok", target=task["id"])
+                    app.storage.publish_event(
+                        {
+                            "type": "task.registered",
+                            "agent_id": task.get("agent_id"),
+                            "task_id": task["id"],
+                            "payload": {"status": task["status"], "title": task["title"]},
+                        }
+                    )
+                self._send_json(
+                    HTTPStatus.CREATED if created else HTTPStatus.OK,
+                    {"ok": True, "task": task, "created": created},
+                )
+                return
+
+            if path == "/api/v1/events":
+                evt, created = app.storage.publish_event(body)
+                self._send_json(
+                    HTTPStatus.CREATED if created else HTTPStatus.OK,
+                    {"ok": True, "event": evt, "created": created},
+                )
+                return
+
+            if path == "/api/v1/events/ack":
+                ref = body.get("seq") if body.get("seq") is not None else body.get("event_id")
+                if ref is None:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "seq_or_event_id_required"})
+                    return
+                updated = app.storage.ack_event(ref)
+                self._send_json(HTTPStatus.OK, {"ok": True, "acked": updated})
+                return
+
+            if path == "/api/v1/artifacts":
+                if not body.get("path"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "path_required"})
+                    return
+                art = app.storage.register_artifact(body)
+                app.storage.record_audit(actor=actor, action="register_artifact", status="ok", target=art["id"])
+                self._send_json(HTTPStatus.CREATED, {"ok": True, "artifact": art})
+                return
+
+            if path == "/api/v1/commands":
+                command = str(body.get("command") or "")
+                allowed, reason = classify_command(command)
+                if not allowed:
+                    app.storage.record_audit(
+                        actor=actor,
+                        action=f"command:{command}",
+                        status="denied",
+                        details={"reason": reason},
+                    )
+                    status_code = (
+                        HTTPStatus.FORBIDDEN
+                        if reason == "explicit_approval_required"
+                        else HTTPStatus.BAD_REQUEST
+                    )
+                    self._send_json(HTTPStatus.FORBIDDEN if status_code == HTTPStatus.FORBIDDEN else HTTPStatus.BAD_REQUEST, {"ok": False, "error": reason})
+                    return
+
+                result = app.adapter.execute_command(command, body.get("payload") or {})
+                app.storage.record_audit(
+                    actor=actor,
+                    action=f"command:{command}",
+                    status="ok",
+                    details={"adapter": app.adapter.name},
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "result": result})
+                return
+
+            if path.startswith("/api/v1/tasks/") and path.endswith("/control"):
+                task_id = path.removeprefix("/api/v1/tasks/").removesuffix("/control").strip("/")
+                task = app.storage.get_task(task_id)
+                if not task:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "task_not_found"})
+                    return
+                action = str(body.get("action") or "").lower()
+                updates: dict[str, Any] = {}
+                if action in ("start", "resume", "retry"):
+                    updates["status"] = "running"
+                elif action == "pause":
+                    updates["status"] = "paused"
+                elif action == "cancel":
+                    updates["status"] = "cancelled"
+                elif action == "complete":
+                    updates["status"] = "completed"
+                    updates["progress"] = 100.0
+                elif action == "set_priority":
+                    updates["priority"] = str(body.get("priority") or "normal")
+                elif action == "switch_model":
+                    updates["model"] = body.get("model")
+                    updates["provider"] = body.get("provider")
+                else:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "unsupported_control_action"})
+                    return
+                updated = app.storage.update_task(task_id, **updates)
+                app.storage.record_audit(actor=actor, action=f"task_control:{action}", status="ok", target=task_id, details=updates)
+                app.storage.publish_event(
+                    {"type": f"task.{action}", "agent_id": task.get("agent_id"), "task_id": task_id, "payload": updates}
+                )
+                self._send_json(HTTPStatus.OK, {"ok": True, "task": updated})
+                return
+
+            if path == "/api/v1/recoveries/diagnose":
+                err_msg = str(body.get("error_message") or "")
+                attempt_count = int(body.get("attempt_count") or 0)
+                plan = decide_recovery(
+                    error_message=err_msg,
+                    attempt_count=attempt_count,
+                    fallback_providers=body.get("fallback_providers") or [],
+                    current_provider=body.get("current_provider"),
+                )
+                rec = app.storage.record_recovery(
+                    category=plan["category"],
+                    action=plan["action"],
+                    status="retry_scheduled" if plan["should_retry"] else "stopped",
+                    agent_id=body.get("agent_id"),
+                    task_id=body.get("task_id"),
+                    attempt_number=attempt_count + 1,
+                    error_message=err_msg,
+                    details=plan,
+                )
+                if not plan["should_retry"]:
+                    app.storage.create_alert(
+                        title=f"Recovery stopped: {plan['category']}",
+                        message=plan["reason"],
+                        severity="warning",
+                        dedup_key=f"rec-stop:{body.get('task_id')}:{plan['category']}",
+                        agent_id=body.get("agent_id"),
+                        task_id=body.get("task_id"),
+                    )
+                self._send_json(HTTPStatus.OK, {"ok": True, "plan": plan, "recovery": rec})
+                return
+
+            if path == "/api/v1/decisions":
+                if not body.get("summary"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "summary_required"})
+                    return
+                dec = app.storage.record_decision(body)
+                self._send_json(HTTPStatus.CREATED, {"ok": True, "decision": dec})
+                return
+
+            if path == "/api/v1/alerts":
+                if not body.get("title") or not body.get("message"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "title_and_message_required"})
+                    return
+                alert, created = app.storage.create_alert(
+                    title=str(body["title"]),
+                    message=str(body["message"]),
+                    severity=str(body.get("severity") or "info"),
+                    dedup_key=body.get("dedup_key"),
+                    agent_id=body.get("agent_id"),
+                    task_id=body.get("task_id"),
+                )
+                self._send_json(HTTPStatus.CREATED if created else HTTPStatus.OK, {"ok": True, "alert": alert, "created": created})
+                return
+
+            if path == "/api/v1/alerts/ack":
+                aid = body.get("id")
+                if aid is None:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "id_required"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "acked": app.storage.ack_alert(int(aid))})
+                return
+
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
+
+    return BridgeRequestHandler
+
+
+def create_server(app: BridgeApp) -> ThreadingHTTPServer:
+    handler = _make_handler(app)
+    return ThreadingHTTPServer((app.config.host, app.config.port), handler)
+
+
+def run_server(config: BridgeConfig | None = None) -> None:
+    cfg = config or BridgeConfig.from_env()
+    app = BridgeApp(cfg)
+    server = create_server(app)
+    try:
+        print(f"Orchestrator Bridge listening on http://{cfg.host}:{cfg.port} (adapter={app.adapter.name})")
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        app.close()

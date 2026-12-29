@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>AI Company Live Control Center</title>
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="healthDot"></span>
+      <div>
+        <h1>Control Center</h1>
+        <small id="healthLabel">Connecting…</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="icon-btn" id="themeBtn" title="Toggle theme">◐</button>
+      <button class="icon-btn" id="refreshBtn" title="Refresh">↻</button>
+      <button class="icon-btn" id="authBtn" title="Bridge Token">🔑</button>
+    </div>
+  </header>
+
+  <main class="content" id="viewRoot">
+    <!-- Auth modal -->
+    <section class="modal hidden" id="authModal">
+      <div class="modal-card">
+        <h2>Connect to Bridge</h2>
+        <p class="muted">Enter your local <code>BRIDGE_API_TOKEN</code> (stored only in sessionStorage).</p>
+        <input type="password" id="tokenInput" placeholder="Bearer token…" autocomplete="off" />
+        <div class="row">
+          <button class="btn primary" id="saveTokenBtn">Connect</button>
+          <button class="btn" id="closeAuthBtn">Cancel</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="viewCommand" class="view active">
+      <div class="kpi-grid" id="kpiGrid"></div>
+      <div class="card">
+        <div class="card-head">
+          <h2>System Health &amp; Stuck Detection</h2>
+          <button class="btn sm" id="scanStuckBtn">Scan Stuck</button>
+        </div>
+        <div id="stuckList" class="muted">Tap "Scan Stuck" to check running agent heartbeats.</div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Active Agents</h2>
+          <span class="badge" id="agentCountBadge">0</span>
+        </div>
+        <div id="dashboardAgents" class="list"></div>
+      </div>
+    </section>
+
+    <section id="viewAgents" class="view">
+      <div class="card">
+        <div class="card-head">
+          <h2>Registered Agents</h2>
+          <span class="badge" id="agentsTotalBadge">0</span>
+        </div>
+        <div id="agentsList" class="list"></div>
+      </div>
+
+      <div class="card hidden" id="agentWorkspace">
+        <div class="card-head">
+          <h2 id="wsTitle">Agent Workspace</h2>
+          <button class="btn sm" id="wsCloseBtn">Close</button>
+        </div>
+        <div class="subtabs">
+          <button class="subtab active" data-sub="liveStatus">Live Status</button>
+          <button class="subtab" data-sub="liveWork">Live Work</button>
+          <button class="subtab" data-sub="finalResult">Final Result</button>
+        </div>
+        <div id="wsBody"></div>
+      </div>
+    </section>
+
+    <section id="viewTimeline" class="view">
+      <div class="card">
+        <div class="card-head"><h2>Company Timeline</h2></div>
+        <div class="row">
+          <input id="tlAgentFilter" placeholder="Filter agent ID…" />
+          <input id="tlTypeFilter" placeholder="Event type…" />
+          <button class="btn sm" id="tlFilterBtn">Filter</button>
+        </div>
+        <div id="timelineList" class="list"></div>
+      </div>
+    </section>
+
+    <section id="viewHistory" class="view">
+      <div class="card">
+        <div class="card-head"><h2>Task History</h2></div>
+        <input id="historySearch" placeholder="Search tasks…" />
+        <div id="historyList" class="list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Decision Inspector</h2></div>
+        <div id="decisionsList" class="list"></div>
+      </div>
+    </section>
+
+    <section id="viewAlerts" class="view">
+      <div class="card">
+        <div class="card-head"><h2>Alerts &amp; Self-Healing</h2></div>
+        <div id="alertsList" class="list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Recovery Log</h2></div>
+        <div id="recoveriesList" class="list"></div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="nav-btn active" data-view="Command">Command</button>
+    <button class="nav-btn" data-view="Agents">Agents</button>
+    <button class="nav-btn" data-view="Timeline">Timeline</button>
+    <button class="nav-btn" data-view="History">History</button>
+    <button class="nav-btn" data-view="Alerts">Alerts</button>
+  </nav>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/ui/app.js"></script>
+</body>
+</html>
