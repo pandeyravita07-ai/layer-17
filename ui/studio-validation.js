@@ -3,7 +3,7 @@
 
   function isHtmlDocument(value) {
     const markup = String(value ?? "").trimStart();
-    return /^(?:<!doctype\\s+html\\b|<html(?:\\s|>))/i.test(markup);
+    return /^(?:<!doctype\s+html\b|<html(?:\s|>))/i.test(markup);
   }
 
   const validation = Object.freeze({ isHtmlDocument });
