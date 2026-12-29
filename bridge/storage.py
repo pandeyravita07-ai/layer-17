@@ -189,6 +189,39 @@ CREATE TABLE IF NOT EXISTS model_switches (
 );
 """
 
+SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS products (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'other',
+    status TEXT NOT NULL DEFAULT 'draft',
+    qa_status TEXT NOT NULL DEFAULT 'pending',
+    approval_status TEXT NOT NULL DEFAULT 'pending',
+    archived INTEGER NOT NULL DEFAULT 0,
+    current_version TEXT NOT NULL DEFAULT '1.0.0',
+    agent_id TEXT,
+    task_id TEXT,
+    entry_path TEXT,
+    archive_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS product_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id TEXT NOT NULL,
+    version TEXT NOT NULL,
+    entry_path TEXT,
+    archive_path TEXT,
+    size_bytes INTEGER,
+    sha256 TEXT,
+    change_summary TEXT,
+    qa_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+"""
+
 
 class BridgeStorage:
     """Thread-safe SQLite storage with idempotent migrations and online backup."""
@@ -248,6 +281,15 @@ class BridgeStorage:
             self._conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                 (3, utc_now_iso()),
+            )
+        self._conn.executescript(SCHEMA_V4)
+        row4 = self._conn.execute(
+            "SELECT version FROM schema_migrations WHERE version = 4"
+        ).fetchone()
+        if row4 is None:
+            self._conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+                (4, utc_now_iso()),
             )
         self._conn.commit()
 
@@ -1098,3 +1140,200 @@ class BridgeStorage:
             }
             for r in rows
         ]
+
+    # --- Products & Version Management (Part 4) ---
+    def create_product(self, data: dict[str, Any]) -> dict[str, Any]:
+        pid = str(data.get("id") or f"prod-{uuid.uuid4().hex[:10]}")
+        now = utc_now_iso()
+        version = str(data.get("version") or "1.0.0")
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO products (
+                    id, name, description, category, status, qa_status, approval_status,
+                    archived, current_version, agent_id, task_id, entry_path, archive_path,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    str(data.get("name") or pid),
+                    str(data.get("description") or ""),
+                    str(data.get("category") or "other"),
+                    str(data.get("status") or "draft"),
+                    str(data.get("qa_status") or "pending"),
+                    str(data.get("approval_status") or "pending"),
+                    version,
+                    data.get("agent_id"),
+                    data.get("task_id"),
+                    data.get("entry_path"),
+                    data.get("archive_path"),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.execute(
+                """
+                INSERT INTO product_versions (
+                    product_id, version, entry_path, archive_path, size_bytes,
+                    sha256, change_summary, qa_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    version,
+                    data.get("entry_path"),
+                    data.get("archive_path"),
+                    data.get("size_bytes"),
+                    data.get("sha256"),
+                    str(data.get("change_summary") or "Initial version"),
+                    json.dumps(data.get("qa") or {}),
+                    now,
+                ),
+            )
+            self._conn.commit()
+        return self.get_product(pid)  # type: ignore[return-value]
+
+    def get_product(self, pid: str) -> dict[str, Any] | None:
+        with self._lock:
+            r = self._conn.execute("SELECT * FROM products WHERE id = ?", (pid,)).fetchone()
+            if not r:
+                return None
+            vers = self._conn.execute(
+                "SELECT * FROM product_versions WHERE product_id = ? ORDER BY id DESC", (pid,)
+            ).fetchall()
+        prod = self._row_to_product(r)
+        prod["versions"] = [self._row_to_version(v) for v in vers]
+        return prod
+
+    def list_products(self, category: str | None = None, include_archived: bool = False) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if not include_archived:
+            clauses.append("archived = 0")
+        if category:
+            clauses.append("category = ?")
+            params.append(category)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._lock:
+            rows = self._conn.execute(f"SELECT * FROM products {where} ORDER BY updated_at DESC", params).fetchall()
+        return [self._row_to_product(r) for r in rows]
+
+    def rename_product(self, pid: str, name: str, category: str | None = None) -> dict[str, Any] | None:
+        with self._lock:
+            if category is not None:
+                self._conn.execute(
+                    "UPDATE products SET name = ?, category = ?, updated_at = ? WHERE id = ?",
+                    (name, category, utc_now_iso(), pid),
+                )
+            else:
+                self._conn.execute(
+                    "UPDATE products SET name = ?, updated_at = ? WHERE id = ?",
+                    (name, utc_now_iso(), pid),
+                )
+            self._conn.commit()
+        return self.get_product(pid)
+
+    def archive_product(self, pid: str, archived: bool = True) -> dict[str, Any] | None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE products SET archived = ?, updated_at = ? WHERE id = ?",
+                (1 if archived else 0, utc_now_iso(), pid),
+            )
+            self._conn.commit()
+        return self.get_product(pid)
+
+    def add_product_version(self, pid: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        prod = self.get_product(pid)
+        if not prod:
+            return None
+        now = utc_now_iso()
+        version = str(data["version"])
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO product_versions (
+                    product_id, version, entry_path, archive_path, size_bytes,
+                    sha256, change_summary, qa_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    version,
+                    data.get("entry_path"),
+                    data.get("archive_path"),
+                    data.get("size_bytes"),
+                    data.get("sha256"),
+                    str(data.get("change_summary") or f"Version {version}"),
+                    json.dumps(data.get("qa") or {}),
+                    now,
+                ),
+            )
+            self._conn.execute(
+                """
+                UPDATE products SET current_version = ?, entry_path = COALESCE(?, entry_path),
+                    archive_path = COALESCE(?, archive_path), updated_at = ?
+                WHERE id = ?
+                """,
+                (version, data.get("entry_path"), data.get("archive_path"), now, pid),
+            )
+            self._conn.commit()
+        return self.get_product(pid)
+
+    def restore_product_version(self, pid: str, target_version: str) -> dict[str, Any] | None:
+        """Restore a prior version by recording a new version entry (never overwrites history)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM product_versions WHERE product_id = ? AND version = ? ORDER BY id DESC LIMIT 1",
+                (pid, target_version),
+            ).fetchone()
+            if not row:
+                return None
+            new_ver = f"{target_version}-restored-{uuid.uuid4().hex[:4]}"
+        return self.add_product_version(
+            pid,
+            {
+                "version": new_ver,
+                "entry_path": row["entry_path"],
+                "archive_path": row["archive_path"],
+                "size_bytes": row["size_bytes"],
+                "sha256": row["sha256"],
+                "change_summary": f"Restored from version {target_version}",
+                "qa": json.loads(row["qa_json"]),
+            },
+        )
+
+    @staticmethod
+    def _row_to_product(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "name": r["name"],
+            "description": r["description"],
+            "category": r["category"],
+            "status": r["status"],
+            "qa_status": r["qa_status"],
+            "approval_status": r["approval_status"],
+            "archived": bool(r["archived"]),
+            "current_version": r["current_version"],
+            "agent_id": r["agent_id"],
+            "task_id": r["task_id"],
+            "entry_path": r["entry_path"],
+            "archive_path": r["archive_path"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    @staticmethod
+    def _row_to_version(r: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": r["id"],
+            "product_id": r["product_id"],
+            "version": r["version"],
+            "entry_path": r["entry_path"],
+            "archive_path": r["archive_path"],
+            "size_bytes": r["size_bytes"],
+            "sha256": r["sha256"],
+            "change_summary": r["change_summary"],
+            "qa": json.loads(r["qa_json"]) if r["qa_json"] else {},
+            "created_at": r["created_at"],
+        }

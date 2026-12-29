@@ -19,6 +19,7 @@ from .router import ROUTING_PROFILES, select_fallback, select_model
 from .security import RateLimiter, classify_command, is_origin_allowed, verify_bearer_token
 from .self_healing import decide_recovery, detect_stuck_agents
 from .storage import BridgeStorage, utc_now_iso
+from .studio import decode_upload_content, import_html, import_zip
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -160,6 +161,33 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(raw)
                 return
 
+            # Isolated sandboxed Studio product preview (CSP sandboxed, no Bridge API/token access)
+            if path.startswith("/studio/preview/"):
+                parts = path.removeprefix("/studio/preview/").strip("/").split("/", 1)
+                pid = parts[0]
+                ver = parts[1] if len(parts) > 1 else None
+                prod = app.storage.get_product(pid)
+                if not prod:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
+                    return
+                entry_path = prod.get("entry_path")
+                if ver:
+                    matched = next((v for v in prod.get("versions", []) if v["version"] == ver), None)
+                    entry_path = matched["entry_path"] if matched else None
+                if not entry_path or not Path(entry_path).is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_entry_missing"})
+                    return
+                raw = Path(entry_path).read_bytes()
+                ctype = mimetypes.guess_type(Path(entry_path).name)[0] or "text/html; charset=utf-8"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
             if not self._check_auth_and_rate():
                 return
 
@@ -290,8 +318,68 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"ok": True, "switches": app.storage.list_model_switches()})
                 return
 
+            # Isolated sandboxed Studio product preview (CSP sandboxed)
+            if path.startswith("/studio/preview/"):
+                parts = path.removeprefix("/studio/preview/").strip("/").split("/", 1)
+                pid = parts[0]
+                ver = parts[1] if len(parts) > 1 else None
+                prod = app.storage.get_product(pid)
+                if not prod:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
+                    return
+                entry_path = prod.get("entry_path")
+                if ver:
+                    matched = next((v for v in prod.get("versions", []) if v["version"] == ver), None)
+                    entry_path = matched["entry_path"] if matched else None
+                if not entry_path or not Path(entry_path).is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_entry_missing"})
+                    return
+                raw = Path(entry_path).read_bytes()
+                ctype = mimetypes.guess_type(Path(entry_path).name)[0] or "text/html; charset=utf-8"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
             if path == "/api/v1/agent-policies":
                 self._send_json(HTTPStatus.OK, {"ok": True, "policies": app.storage.list_agent_policies()})
+                return
+
+            if path == "/api/v1/products":
+                cat = qs.get("category", [None])[0]
+                inc_arch = qs.get("archived", ["0"])[0] in ("1", "true", "yes")
+                self._send_json(HTTPStatus.OK, {"ok": True, "products": app.storage.list_products(category=cat, include_archived=inc_arch)})
+                return
+
+            if path.startswith("/api/v1/products/") and path.endswith("/download"):
+                pid = path.removeprefix("/api/v1/products/").removesuffix("/download").strip("/")
+                prod = app.storage.get_product(pid)
+                dl_path = (prod.get("archive_path") or prod.get("entry_path")) if prod else None
+                if not dl_path or not Path(dl_path).is_file():
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_download_unavailable"})
+                    return
+                fp = Path(dl_path)
+                raw = fp.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self._set_cors()
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Disposition", f'attachment; filename="{fp.name}"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path.startswith("/api/v1/products/"):
+                pid = path.removeprefix("/api/v1/products/").strip("/")
+                prod = app.storage.get_product(pid)
+                if not prod:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "product": prod})
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
@@ -626,6 +714,72 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                     return
                 pol = app.storage.upsert_agent_policy(body)
                 self._send_json(HTTPStatus.OK, {"ok": True, "policy": pol})
+                return
+
+            if path == "/api/v1/products":
+                prod = app.storage.create_product(body)
+                app.storage.record_audit(actor=actor, action="create_product", status="ok", target=prod["id"])
+                self._send_json(HTTPStatus.CREATED, {"ok": True, "product": prod})
+                return
+
+            if path == "/api/v1/studio/import":
+                kind = str(body.get("kind") or "html").lower()
+                name = str(body.get("name") or "Imported Product")
+                category = str(body.get("category") or "websites")
+                pid = str(body.get("product_id") or "")
+                version = str(body.get("version") or "1.0.0")
+                try:
+                    raw = decode_upload_content(body)
+                    studio_root = app.config.data_dir / "studio"
+                    import uuid as _uuid
+                    target_pid = pid or f"prod-{_uuid.uuid4().hex[:10]}"
+                    if kind == "zip":
+                        info = import_zip(studio_root, target_pid, version, raw)
+                    else:
+                        info = import_html(studio_root, target_pid, version, str(body.get("filename") or "index.html"), raw)
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                if pid and app.storage.get_product(pid):
+                    prod = app.storage.add_product_version(pid, {"version": version, "change_summary": body.get("change_summary") or f"Imported {kind}", **info})
+                else:
+                    prod = app.storage.create_product({"id": target_pid, "name": name, "category": category, "version": version, "agent_id": body.get("agent_id"), "task_id": body.get("task_id"), **info})
+                app.storage.record_audit(actor=actor, action=f"studio_import:{kind}", status="ok", target=target_pid)
+                self._send_json(HTTPStatus.CREATED, {"ok": True, "product": prod, "imported_files": info["files"]})
+                return
+
+            if path.startswith("/api/v1/products/") and path.endswith("/rename"):
+                pid = path.removeprefix("/api/v1/products/").removesuffix("/rename").strip("/")
+                if not body.get("name"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "name_required"})
+                    return
+                prod = app.storage.rename_product(pid, str(body["name"]), body.get("category"))
+                if not prod:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "product": prod})
+                return
+
+            if path.startswith("/api/v1/products/") and path.endswith("/archive"):
+                pid = path.removeprefix("/api/v1/products/").removesuffix("/archive").strip("/")
+                prod = app.storage.archive_product(pid, bool(body.get("archived", True)))
+                if not prod:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "product_not_found"})
+                    return
+                self._send_json(HTTPStatus.OK, {"ok": True, "product": prod})
+                return
+
+            if path.startswith("/api/v1/products/") and path.endswith("/restore"):
+                pid = path.removeprefix("/api/v1/products/").removesuffix("/restore").strip("/")
+                if not body.get("version"):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "version_required"})
+                    return
+                prod = app.storage.restore_product_version(pid, str(body["version"]))
+                if not prod:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "version_not_found"})
+                    return
+                app.storage.record_audit(actor=actor, action="restore_product_version", status="ok", target=pid, details={"version": body["version"]})
+                self._send_json(HTTPStatus.OK, {"ok": True, "product": prod})
                 return
 
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not_found"})
