@@ -73,32 +73,47 @@ def import_zip(
         infos = zf.infolist()
         if len(infos) > MAX_ZIP_FILES:
             raise ValueError("zip_too_many_files")
-        for info in infos:
-            if info.is_dir():
-                continue
+        file_infos = [info for info in infos if not info.is_dir()]
+        if not file_infos:
+            raise ValueError("zip_empty")
+
+        # A ZIP source project must contain a browser-ready HTML entry point.
+        entry_info = next(
+            (info for info in file_infos if info.filename.lower().endswith(("/index.html", "/index.htm"))
+             or info.filename.lower() in ("index.html", "index.htm")),
+            None,
+        )
+        if entry_info is None:
+            entry_info = next(
+                (info for info in file_infos if info.filename.lower().endswith((".html", ".htm"))),
+                None,
+            )
+        if entry_info is None:
+            raise ValueError("zip_missing_html_entry")
+
+        # Validate every member before extracting any file.
+        for info in file_infos:
             if not _is_safe_member(info.filename):
                 raise ValueError(f"unsafe_zip_path:{info.filename}")
-            # Reject symlinks
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError(f"symlink_not_allowed:{info.filename}")
             total_size += info.file_size
             if total_size > MAX_ZIP_BYTES:
                 raise ValueError("zip_uncompressed_exceeds_limit")
             target = (dest_dir / info.filename).resolve()
-            if not str(target).startswith(str(dest_dir) + os.sep):
+            if not target.is_relative_to(dest_dir):
                 raise ValueError(f"zip_slip_detected:{info.filename}")
+
+        # Store the original archive only after it has passed structural checks.
+        archive_path = dest_dir / "_original.zip"
+        archive_path.write_bytes(zip_bytes)
+        for info in file_infos:
+            target = (dest_dir / info.filename).resolve()
             target.parent.mkdir(parents=True, exist_ok=True)
-            data = zf.read(info.filename)
-            target.write_bytes(data)
+            target.write_bytes(zf.read(info.filename))
             extracted.append(info.filename)
 
-    if not extracted:
-        raise ValueError("zip_empty")
-
-    # Pick entry HTML if present, else first file
-    entry_rel = next((f for f in extracted if f.lower().endswith("index.html")), None)
-    if not entry_rel:
-        entry_rel = next((f for f in extracted if f.lower().endswith((".html", ".htm"))), extracted[0])
+    entry_rel = entry_info.filename
     entry_file = dest_dir / entry_rel
     entry_bytes = entry_file.read_bytes()
     return {

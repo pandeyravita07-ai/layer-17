@@ -6,6 +6,7 @@ import json
 import mimetypes
 import re
 import threading
+import zipfile
 from html import escape as html_escape
 import time
 from http import HTTPStatus
@@ -176,6 +177,10 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                 return
             if path in ("/app.js", "/ui/app.js"):
                 self._serve_file(UI_DIR / "app.js", "application/javascript; charset=utf-8")
+                return
+
+            if path in ("/studio-validation.js", "/ui/studio-validation.js"):
+                self._serve_file(UI_DIR / "studio-validation.js", "application/javascript; charset=utf-8")
                 return
 
             # Sandboxed artifact preview. The iframe gets an opaque origin and no network/API access.
@@ -769,6 +774,9 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
                         info = import_zip(studio_root, target_pid, version, raw)
                     else:
                         info = import_html(studio_root, target_pid, version, str(body.get("filename") or "index.html"), raw)
+                except zipfile.BadZipFile:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "invalid_zip_archive"})
+                    return
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return

@@ -79,6 +79,10 @@ class TestPart2ControlCenter(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertIn("sessionStorage", js)
 
+        s, validator, _ = self._req("GET", "/studio-validation.js", auth=False)
+        self.assertEqual(s, 200)
+        self.assertIn("isHtmlDocument", validator)
+
     def test_02_task_controls_lifecycle(self) -> None:
         self._req("POST", "/api/v1/agents", {"id": "agt-1", "name": "Builder", "status": "running"})
         _, created, _ = self._req("POST", "/api/v1/tasks", {"title": "Build Landing Page", "agent_id": "agt-1"})

@@ -116,6 +116,30 @@ class TestPart4StudioAndLibrary(unittest.TestCase):
         assert isinstance(err, dict)
         self.assertIn("unsafe_zip_path", err["error"])
 
+    def test_03_invalid_or_non_html_zip_is_rejected_cleanly(self) -> None:
+        invalid_archive = base64.b64encode(b"this is not a zip archive").decode("ascii")
+        status, invalid, _ = self._req(
+            "POST",
+            "/api/v1/studio/import",
+            {"kind": "zip", "name": "Invalid archive", "content_base64": invalid_archive},
+        )
+        self.assertEqual(status, 400)
+        assert isinstance(invalid, dict)
+        self.assertEqual(invalid["error"], "invalid_zip_archive")
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("README.md", "source project without a built HTML entry")
+        source_only_zip = base64.b64encode(buf.getvalue()).decode("ascii")
+        status, missing_entry, _ = self._req(
+            "POST",
+            "/api/v1/studio/import",
+            {"kind": "zip", "name": "Source-only archive", "content_base64": source_only_zip},
+        )
+        self.assertEqual(status, 400)
+        assert isinstance(missing_entry, dict)
+        self.assertEqual(missing_entry["error"], "zip_missing_html_entry")
+
     def test_03_version_history_restore_rename_and_archive(self) -> None:
         s, res, _ = self._req(
             "POST",
