@@ -1,0 +1,54 @@
+name: Generic Reusable Build
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: "Node.js version to install (optional)"
+        required: false
+        type: string
+        default: ""
+      python-version:
+        description: "Python version to install (optional)"
+        required: false
+        type: string
+        default: ""
+      run-command:
+        description: "Generic build or test command to run"
+        required: false
+        type: string
+        default: "echo 'No build command specified'"
+    secrets:
+      PRIVATE_READ_TOKEN:
+        description: "Optional least-privilege, read-only token for private repo checkout (trusted callers only)"
+        required: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Generic Build Runner
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: inputs.node-version != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Set up Python
+        if: inputs.python-version != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Run generic command
+        shell: bash
+        run: ${{ inputs.run-command || 'echo "Generic build runner ready."' }}

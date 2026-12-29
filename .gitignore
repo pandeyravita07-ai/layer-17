@@ -1,0 +1,50 @@
+# Environment variables & secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.secret
+*.secrets
+secrets/
+credentials/
+private/
+config/local.*
+*token*
+*apikey*
+*api_key*
+*password*
+
+# Local databases & runtime data
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Node.js
+node_modules/
+dist/
+build/
+.next/
+coverage/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
