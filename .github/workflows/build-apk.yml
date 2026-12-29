@@ -9,7 +9,9 @@ on:
       - "ui/**"
       - "bridge/**"
       - "tests/**"
-      - "docs/BRIDGE_API.md"
+      - "docs/**"
+      - "scripts/**"
+      - "capacitor.config.json"
 
 permissions:
   contents: read
@@ -43,7 +45,9 @@ jobs:
       - name: Validate UI and Bridge
         shell: bash
         run: |
+          node --check ui/studio-validation.js
           node --check ui/app.js
+          node --test tests/*.test.js
           python -m unittest discover -s tests -v
 
       - name: Wrap UI with Capacitor and build APK
@@ -51,8 +55,8 @@ jobs:
         run: |
           npm init -y
           npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
-          npx cap init "Control Center" "ai.layer17.controlcenter" --web-dir ui
           npx cap add android
+          python scripts/configure_android_network.py android
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
