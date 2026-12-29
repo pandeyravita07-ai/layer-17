@@ -57,52 +57,36 @@
 
       <!-- 1. HOME / DASHBOARD -->
       <section id="viewHome" class="view active">
-        <div class="section-head">
-          <h2>Company Overview</h2>
-          <span class="chip" id="adapterChip">Adapter: unknown</span>
-        </div>
-        <div class="kpi-grid" id="kpiGrid"></div>
-
-        <div class="card">
-          <div class="card-head">
-            <h3>Operational Health</h3>
-            <button class="btn sm" id="scanStuckBtn">Scan Stuck Agents</button>
+        <section class="home-hero">
+          <div class="hero-copy">
+            <span class="eyebrow">LAYER 17 · COMPANY OPERATIONS</span>
+            <h2>Run the company.<br><em>See what needs attention.</em></h2>
+            <p>One calm workspace for agent work, products and AI systems. Start with what matters, open the details only when you need them.</p>
+            <div class="hero-actions">
+              <button class="btn primary" type="button" data-go="Console">⌘ &nbsp; Ask the company</button>
+              <button class="btn quiet" type="button" data-go="Agents">View active work →</button>
+            </div>
           </div>
-          <div id="stuckList" class="empty-state">No scan executed yet. Tap "Scan Stuck Agents" to inspect active heartbeats.</div>
+          <div class="hero-art" aria-hidden="true"><div class="orbit-ring"></div><div class="hero-monogram">17</div><i class="orb orb-one"></i><i class="orb orb-two"></i></div>
+        </section>
+        <div class="section-head"><div><span class="eyebrow">THE BIG PICTURE</span><h2>Company at a glance</h2><p class="section-note">Live numbers appear after the Bridge is connected.</p></div><span class="chip" id="adapterChip">Adapter: waiting</span></div>
+        <div class="kpi-grid" id="kpiGrid">
+          <div class="kpi"><div class="val">—</div><div class="lbl">Agents</div></div>
+          <div class="kpi"><div class="val">—</div><div class="lbl">Running tasks</div></div>
+          <div class="kpi"><div class="val">—</div><div class="lbl">All tasks</div></div>
+          <div class="kpi"><div class="val">—</div><div class="lbl">Open alerts</div></div>
         </div>
-
+        <div class="section-head compact-head"><div><span class="eyebrow">GO STRAIGHT TO IT</span><h2>Your workspace</h2></div></div>
+        <div class="home-actions-grid">
+          <button class="home-action" type="button" data-view="Agents"><span class="action-icon violet">↗</span><span class="action-copy"><strong>Agent work</strong><small>Tasks, progress and results</small></span><span class="action-arrow">→</span></button>
+          <button class="home-action" type="button" data-view="Studio"><span class="action-icon cyan">▣</span><span class="action-copy"><strong>Building studio</strong><small>Preview and inspect products</small></span><span class="action-arrow">→</span></button>
+          <button class="home-action" type="button" data-view="Products"><span class="action-icon amber">◇</span><span class="action-copy"><strong>Product library</strong><small>Everything built, in one place</small></span><span class="action-arrow">→</span></button>
+          <button class="home-action" type="button" data-view="Models"><span class="action-icon green">✳</span><span class="action-copy"><strong>AI &amp; models</strong><small>Providers, routing and fallback</small></span><span class="action-arrow">→</span></button>
+        </div>
+        <div class="section-head compact-head"><div><span class="eyebrow">WHAT'S HAPPENING</span><h2>Live operations</h2></div><button class="link-btn" data-go="Activity">View timeline →</button></div>
         <div class="grid-2">
-          <div class="card">
-            <div class="card-head">
-              <h3>Active Agents</h3>
-              <button class="link-btn" data-go="Agents">View all</button>
-            </div>
-            <div id="dashboardAgents" class="list"></div>
-          </div>
-          <div class="card">
-            <div class="card-head">
-              <h3>Provider Health</h3>
-              <button class="link-btn" data-go="Models">Manage</button>
-            </div>
-            <div id="dashboardProviders" class="list"></div>
-          </div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-head">
-              <h3>Recent Activity</h3>
-              <button class="link-btn" data-go="Activity">Timeline</button>
-            </div>
-            <div id="dashboardActivity" class="list"></div>
-          </div>
-          <div class="card">
-            <div class="card-head">
-              <h3>Important Alerts</h3>
-              <button class="link-btn" data-go="Alerts">All alerts</button>
-            </div>
-            <div id="dashboardAlerts" class="list"></div>
-          </div>
+          <div class="card"><div class="card-head"><div><h3>Agents on the floor</h3><p class="card-note">Current agent status</p></div><button class="link-btn" data-go="Agents">All agents →</button></div><div id="dashboardAgents" class="list"><div class="empty-state">Connect the Bridge to see live agents.</div></div></div>
+          <div class="card"><div class="card-head"><div><h3>Needs your attention</h3><p class="card-note">Alerts and operational checks</p></div><button class="link-btn" data-go="Alerts">All alerts →</button></div><div id="dashboardAlerts" class="list"><div class="empty-state">No live alerts until connected.</div></div><div class="health-check"><div><strong>Stuck-agent check</strong><small>Look for missed heartbeats</small></div><button class="btn sm" id="scanStuckBtn">Run check</button></div><div id="stuckList" class="empty-state">Run a check when connected.</div></div>
         </div>
       </section>
 
@@ -389,7 +373,7 @@
       </button>
       <button class="nav-btn" data-view="Models">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a4 4 0 0 1 4 4v2h2a4 4 0 0 1 0 8h-2v2a4 4 0 0 1-8 0v-2H6a4 4 0 0 1 0-8h2V6a4 4 0 0 1 4-4z"/></svg>
-        <span>Models</span>
+        <span>AI Tools</span>
       </button>
       <button class="nav-btn" id="moreNavBtn">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>
@@ -401,13 +385,13 @@
     <div class="sheet-backdrop hidden" id="moreSheet">
       <div class="sheet">
         <div class="sheet-handle"></div>
-        <h3>More Sections</h3>
+        <h3>More tools</h3>
         <div class="sheet-grid">
           <button class="sheet-item" data-view="Products">Product Library</button>
-          <button class="sheet-item" data-view="Console">Command Console</button>
-          <button class="sheet-item" data-view="Activity">Activity &amp; History</button>
-          <button class="sheet-item" data-view="Alerts">Alerts &amp; Recovery</button>
-          <button class="sheet-item" data-view="Settings">Settings</button>
+          <button class="sheet-item" data-view="Console">Command console</button>
+          <button class="sheet-item" data-view="Activity">Activity &amp; decisions</button>
+          <button class="sheet-item" data-view="Alerts">Alerts &amp; recovery</button>
+          <button class="sheet-item" data-view="Settings">Connection settings</button>
         </div>
         <button class="btn full" id="closeSheetBtn">Close</button>
       </div>

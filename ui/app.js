@@ -80,6 +80,7 @@
       b.classList.toggle("active", b.dataset.view === name);
     });
     $("moreSheet").classList.add("hidden");
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function loadAll() {
@@ -166,50 +167,20 @@
 
   function renderDashboard() {
     const running = state.tasks.filter((t) => t.status === "running").length;
-    const queued = state.tasks.filter((t) => t.status === "queued").length;
-    const failed = state.tasks.filter((t) => t.status === "failed").length;
-    const completed = state.tasks.filter((t) => t.status === "completed").length;
-    const openAlerts = state.alerts.filter((a) => !a.acked).length;
-    $("kpiGrid").innerHTML = `
-      <div class="kpi"><div class="val">${state.agents.length}</div><div class="lbl">Agents</div></div>
-      <div class="kpi"><div class="val">${running}</div><div class="lbl">Running</div></div>
-      <div class="kpi"><div class="val">${queued}</div><div class="lbl">Queued</div></div>
-      <div class="kpi"><div class="val">${failed}</div><div class="lbl">Failed</div></div>
-      <div class="kpi"><div class="val">${completed}</div><div class="lbl">Completed</div></div>
-      <div class="kpi"><div class="val">${openAlerts}</div><div class="lbl">Open Alerts</div></div>
-    `;
-
+    const openAlerts = state.alerts.filter((t) => !t.acked).length;
+    $("kpiGrid").innerHTML = [
+      { value: state.agents.length, label: "Agents" },
+      { value: running, label: "Running tasks" },
+      { value: state.tasks.length, label: "All tasks" },
+      { value: openAlerts, label: "Open alerts" },
+    ].map((k) => `<div class="kpi"><div class="val">${k.value}</div><div class="lbl">${k.label}</div></div>`).join("");
     $("dashboardAgents").innerHTML = state.agents.length
-      ? state.agents.slice(0, 5).map((a) => `
-        <div class="item">
-          <div class="item-top"><strong>${esc(a.name)}</strong><span class="pill ${esc(a.status)}">${esc(a.status)}</span></div>
-          <div class="muted">${esc(a.model || "model unavailable")} • ${esc(a.provider || "provider unavailable")}</div>
-        </div>`).join("")
-      : `<div class="empty-state">No agents registered in Bridge storage yet.</div>`;
-
-    $("dashboardProviders").innerHTML = state.providers.length
-      ? state.providers.map((p) => `
-        <div class="item">
-          <div class="item-top"><strong>${esc(p.name)}</strong><span class="pill ${esc(p.status)}">${esc(p.enabled ? p.status : "disabled")}</span></div>
-          <div class="muted">Auth: ${esc(p.auth_status)} • OK ${p.requests_ok} / Fail ${p.requests_fail}</div>
-        </div>`).join("")
-      : `<div class="empty-state">No AI providers configured yet. Add one in Models.</div>`;
-
-    $("dashboardActivity").innerHTML = state.events.length
-      ? state.events.slice(0, 5).map((e) => `
-        <div class="item">
-          <div class="item-top"><strong>${esc(e.type)}</strong><span class="muted">#${e.seq}</span></div>
-          <div class="muted">${esc(e.agent_id || "system")} • ${esc(e.timestamp)}</div>
-        </div>`).join("")
-      : `<div class="empty-state">No activity events recorded yet.</div>`;
-
-    $("dashboardAlerts").innerHTML = state.alerts.length
-      ? state.alerts.slice(0, 4).map((a) => `
-        <div class="item">
-          <div class="item-top"><strong>${esc(a.title)}</strong><span class="pill ${esc(a.severity)}">${esc(a.severity)}</span></div>
-          <div class="muted">${esc(a.message)}</div>
-        </div>`).join("")
-      : `<div class="empty-state">No alerts raised.</div>`;
+      ? state.agents.slice(0, 4).map((a) => `<div class="item"><div class="item-top"><strong>${esc(a.name)}</strong><span class="pill ${esc(a.status)}">${esc(a.status)}</span></div><div class="muted">${esc(a.model || "Model not assigned")} · ${esc(a.provider || "Provider unavailable")}</div></div>`).join("")
+      : `<div class="empty-state">No agents are registered yet. When the Orchestrator Bridge is connected, your live agents will appear here.</div>`;
+    const open = state.alerts.filter((a) => !a.acked);
+    $("dashboardAlerts").innerHTML = open.length
+      ? open.slice(0, 3).map((a) => `<div class="item"><div class="item-top"><strong>${esc(a.title)}</strong><span class="pill ${esc(a.severity)}">${esc(a.severity)}</span></div><div class="muted">${esc(a.message)}</div></div>`).join("")
+      : `<div class="empty-state">You're clear. No open alerts right now.</div>`;
   }
 
   function renderAgents() {
@@ -523,7 +494,8 @@
 
   // Bind navigation & actions
   document.querySelectorAll(".nav-btn[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
-  document.querySelectorAll(".link-btn[data-go]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.go)));
+  document.querySelectorAll(".home-action[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
+  document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.go)));
   document.querySelectorAll(".sheet-item[data-view]").forEach((b) => b.addEventListener("click", () => goView(b.dataset.view)));
   $("moreNavBtn").onclick = () => $("moreSheet").classList.remove("hidden");
   $("closeSheetBtn").onclick = () => $("moreSheet").classList.add("hidden");
