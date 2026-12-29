@@ -63,9 +63,7 @@ def import_zip(
     dest_dir = (studio_root / product_id / version).resolve()
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    # Save original zip for download
     archive_path = dest_dir / "_original.zip"
-    archive_path.write_bytes(zip_bytes)
 
     extracted: list[str] = []
     total_size = 0
