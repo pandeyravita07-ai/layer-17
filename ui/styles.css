@@ -347,3 +347,23 @@ textarea{min-height:100px}
   .preview-frame{height:58vh;min-height:350px}
   .preview-frame.mobile{height:68vh;min-height:520px}
 }
+
+
+/* Building Studio: clear import modes and a visible preview stage */
+.studio-import-form{display:grid;gap:15px}
+.studio-source-tabs{display:flex;gap:8px;padding:4px;background:var(--surface-2);border-radius:13px;width:max-content;max-width:100%}
+.studio-source-tabs .btn{min-width:112px}
+.studio-source-pane{display:grid;gap:9px;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--surface-2)}
+.studio-source-pane textarea{width:100%;min-height:190px;resize:vertical;font-family:ui-monospace,SFMono-Regular,monospace;font-size:12px;line-height:1.55}
+.studio-file-info{padding:12px;border:1px dashed var(--border);border-radius:10px;color:var(--text-muted);font-size:12px;overflow-wrap:anywhere}
+.studio-import-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.studio-import-actions .btn{min-height:46px}
+.studio-preview-status{padding:10px 13px;margin:12px 0;border-radius:10px;background:var(--surface-2);color:var(--text-muted);font-size:12px}
+.studio-preview-empty{min-height:300px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:10px;padding:28px;color:var(--text-muted)}
+.studio-preview-empty strong{color:var(--text);font-size:15px}
+.studio-preview-empty p{margin:0;font-size:12px;max-width:280px;line-height:1.5}
+.preview-empty-icon{font-size:38px;opacity:.55}
+.studio-frame-loading{padding:10px 14px;color:var(--text-muted);font-size:12px}
+#studioPreviewWrap .preview-frame{display:block;width:100%;min-height:480px;border:1px solid var(--border);border-radius:12px;background:#fff}
+#studioPreviewWrap .preview-frame.mobile{max-width:390px;margin:0 auto;min-height:600px}
+@media(max-width:520px){.studio-source-tabs{width:100%}.studio-source-tabs .btn{flex:1}.studio-import-actions{align-items:stretch}.studio-import-actions .btn{width:100%}#studioPreviewWrap .preview-frame{min-height:55vh}}
