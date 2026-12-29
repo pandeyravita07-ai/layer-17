@@ -1,0 +1,8 @@
+{
+  "appId": "ai.layer17.controlcenter",
+  "appName": "Control Center",
+  "webDir": "ui",
+  "server": {
+    "androidScheme": "http"
+  }
+}
