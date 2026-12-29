@@ -367,3 +367,25 @@ textarea{min-height:100px}
 #studioPreviewWrap .preview-frame{display:block;width:100%;min-height:480px;border:1px solid var(--border);border-radius:12px;background:#fff}
 #studioPreviewWrap .preview-frame.mobile{max-width:390px;margin:0 auto;min-height:600px}
 @media(max-width:520px){.studio-source-tabs{width:100%}.studio-source-tabs .btn{flex:1}.studio-import-actions{align-items:stretch}.studio-import-actions .btn{width:100%}#studioPreviewWrap .preview-frame{min-height:55vh}}
+
+/* Termux Bridge quick-start disclosure */
+.setup-help summary {
+  color: var(--text);
+  cursor: pointer;
+  font-weight: 700;
+  list-style-position: inside;
+}
+.setup-help[open] summary { margin-bottom: 10px; }
+.setup-help p { margin: 8px 0; }
+.setup-help ol { margin: 8px 0 10px; padding-left: 22px; }
+.setup-help li { margin: 7px 0; color: var(--muted); }
+.setup-help code {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
