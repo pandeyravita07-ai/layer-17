@@ -276,7 +276,7 @@
                 <div class="btn-group">
                   ${actions.map((action) => `<button class="btn sm ${action === "cancel" ? "danger" : ""} ctrl-btn" data-tid="${esc(t.id)}" data-act="${action}">${labels[action]}</button>`).join("")}
                 </div>
-                ${!state.orchestratorConnected ? `<div class="muted">Local Bridge record only — live worker controls are not connected.</div>` : ""}
+                ${`This only changes the Bridge task record. Live worker start, pause, retry and cancel are not wired to the Orchestrator yet.`}
               </div>`;
           }).join("") : `<div class="empty-state">No tasks assigned to this agent.</div>`}
         </div>
