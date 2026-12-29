@@ -337,17 +337,55 @@
 
   function renderStudioFrame() {
     const wrap = $("studioPreviewWrap");
+    const status = $("studioPreviewStatus");
     if (!state.previewProductId) {
-      wrap.innerHTML = `<div class="empty-state">No product selected. Import an HTML/ZIP project or pick one from the Product Library.</div>`;
+      status.textContent = "Choose a project to see its preview here.";
+      wrap.innerHTML = `<div class="studio-preview-empty"><span class="preview-empty-icon">▣</span><strong>Your preview will appear here</strong><p>Paste HTML or upload a project, then tap Import project.</p></div>`;
       return;
     }
     const product = state.products.find((p) => p.id === state.previewProductId);
-    const version = product?.current_version || "1.0.0";
+    if (!product) {
+      status.textContent = "Project not found in the Product Library. Refresh and try again.";
+      wrap.innerHTML = `<div class="empty-state">This project is no longer available.</div>`;
+      return;
+    }
+    const version = product.current_version || "1.0.0";
     const src = urlFor(`/studio/preview/${encodeURIComponent(state.previewProductId)}/${encodeURIComponent(version)}/?v=${Date.now()}`);
-    wrap.innerHTML = `<iframe class="preview-frame ${state.previewMode === "mobile" ? "mobile" : ""}" title="Sandboxed product preview" loading="lazy" referrerpolicy="no-referrer" sandbox="allow-scripts" src="${esc(src)}"></iframe>`;
+    status.textContent = `Previewing ${product.name} · v${version}`;
+    wrap.innerHTML = `<div class="studio-frame-loading" id="studioFrameLoading">Loading preview…</div><iframe class="preview-frame ${state.previewMode === "mobile" ? "mobile" : ""}" title="Project preview" referrerpolicy="no-referrer" sandbox="allow-scripts" src="${esc(src)}"></iframe>`;
+    const frame = wrap.querySelector("iframe");
+    frame.addEventListener("load", () => {
+      const loading = $("studioFrameLoading");
+      if (loading) loading.remove();
+      status.textContent = `Preview loaded · ${product.name}`;
+    }, { once: true });
+    frame.addEventListener("error", () => {
+      const loading = $("studioFrameLoading");
+      if (loading) loading.textContent = "Preview failed to load. Check the Bridge connection and try Reload.";
+      status.textContent = "Preview failed to load.";
+    }, { once: true });
   }
 
-  function renderModels() {
+  function setStudioSource(mode) {
+    const paste = mode === "paste";
+    $("studioPastePane").classList.toggle("hidden", !paste);
+    $("studioFilePane").classList.toggle("hidden", paste);
+    $("studioPasteTab").classList.toggle("active", paste);
+    $("studioFileTab").classList.toggle("active", !paste);
+    $("studioPasteTab").setAttribute("aria-pressed", String(paste));
+    $("studioFileTab").setAttribute("aria-pressed", String(!paste));
+  }
+
+  $("studioPasteTab").onclick = () => setStudioSource("paste");
+  $("studioFileTab").onclick = () => setStudioSource("file");
+  $("impFile").addEventListener("change", () => {
+    const file = $("impFile").files[0];
+    $("studioFileInfo").textContent = file
+      ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB`
+      : "No file selected yet.";
+  });
+
+    function renderModels() {
     const def = state.models.find((m) => m.is_default);
     $("defaultModelChip").textContent = `Default: ${def ? def.id : "none"}`;
     $("ruleAutoFallback").checked = !!state.rules.auto_fallback;
@@ -639,39 +677,60 @@
   $("studioImportForm").onsubmit = async (e) => {
     e.preventDefault();
     const btn = $("impSubmitBtn");
+    const file = $("impFile").files[0];
+    const markup = $("impHtml").value.trim();
+    const fileMode = !$("studioFilePane").classList.contains("hidden");
     btn.disabled = true;
+    btn.textContent = "Importing…";
+    $("studioImportStatus").textContent = "Preparing your project…";
     try {
-      const file = $("impFile").files[0];
+      if (fileMode && !file) throw new Error("Choose an HTML or ZIP file first.");
+      if (!fileMode && !markup) throw new Error("Paste your HTML code first.");
+      if (file && file.size > 20 * 1024 * 1024) throw new Error("File is larger than 20 MB. Please choose a smaller project.");
       const payload = {
         name: $("impName").value.trim(),
         category: $("impCategory").value,
         version: $("impVersion").value.trim() || "1.0.0",
       };
-      if (file) {
-        const isZip = file.name.toLowerCase().endsWith(".zip");
+      if (!payload.name) throw new Error("Enter a project name.");
+      if (fileMode) {
+        const lower = file.name.toLowerCase();
+        const isZip = lower.endsWith(".zip");
+        if (!isZip && !lower.endsWith(".html") && !lower.endsWith(".htm")) {
+          throw new Error("Only .html, .htm and .zip files are supported.");
+        }
         payload.kind = isZip ? "zip" : "html";
         payload.filename = file.name;
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const chunks = [];
+        let binary = "";
         for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-          chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 0x8000)));
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
         }
-        payload.content_base64 = btoa(chunks.join(""));
+        payload.content_base64 = btoa(binary);
       } else {
-        const markup = $("impHtml").value.trim();
-        if (!markup) throw new Error("Choose an HTML/ZIP file or paste HTML first.");
+        if (!/^<!doctype\\s+html|^<html[\\s>]/i.test(markup)) {
+          throw new Error("This does not look like HTML. Paste a full HTML document starting with <!doctype html> or <html>.");
+        }
         payload.kind = "html";
         payload.filename = "index.html";
         payload.content = markup;
       }
+      $("studioImportStatus").textContent = "Uploading and saving project…";
       const r = await api("/api/v1/studio/import", { method: "POST", body: JSON.stringify(payload) });
-      if (!r.ok) throw new Error(r.error || "Import failed");
+      if (!r || r.ok === false || !r.product?.id) throw new Error(r?.error || "Import failed. Check the Bridge connection and try again.");
       state.previewProductId = r.product.id;
-      toast("Imported into Product Library");
-      $("studioImportForm").reset();
+      $("studioImportStatus").textContent = "Saved. Opening preview…";
+      toast("Project imported successfully");
       await loadAll();
-    } catch (err) { toast(err.message); }
-    finally { btn.disabled = false; }
+      $("studioPreviewSelect").value = state.previewProductId;
+      $("studioPreviewWrap").scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (err) {
+      $("studioImportStatus").textContent = "Import failed: " + err.message;
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Import project & open preview";
+    }
   };
 
   $("studioPreviewSelect").onchange = (e) => { state.previewProductId = e.target.value; renderStudioFrame(); };
