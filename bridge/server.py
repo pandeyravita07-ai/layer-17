@@ -84,9 +84,9 @@ def _make_handler(app: BridgeApp) -> type[BaseHTTPRequestHandler]:
             content_type = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if target.suffix.lower() in (".html", ".htm"):
                 document = raw.decode("utf-8", errors="replace")
-                document = re.sub(r"<base\\b[^>]*>", "", document, flags=re.IGNORECASE)
+                document = re.sub(r"<base\b[^>]*>", "", document, flags=re.IGNORECASE)
                 base_tag = f'<base href="{html_escape(base_href, quote=True)}">'
-                head_pattern = re.compile(r"<head\\b[^>]*>", re.IGNORECASE)
+                head_pattern = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
                 if head_pattern.search(document):
                     document = head_pattern.sub(lambda match: match.group(0) + base_tag, document, count=1)
                 else:
