@@ -75,6 +75,19 @@ def import_zip(
         if not file_infos:
             raise ValueError("zip_empty")
 
+        # Validate all members before choosing the entry point or extracting any file.
+        for info in file_infos:
+            if not _is_safe_member(info.filename):
+                raise ValueError(f"unsafe_zip_path:{info.filename}")
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError(f"symlink_not_allowed:{info.filename}")
+            total_size += info.file_size
+            if total_size > MAX_ZIP_BYTES:
+                raise ValueError("zip_uncompressed_exceeds_limit")
+            target = (dest_dir / info.filename).resolve()
+            if not target.is_relative_to(dest_dir):
+                raise ValueError(f"zip_slip_detected:{info.filename}")
+
         # A ZIP source project must contain a browser-ready HTML entry point.
         entry_info = next(
             (info for info in file_infos if info.filename.lower().endswith(("/index.html", "/index.htm"))
@@ -88,19 +101,6 @@ def import_zip(
             )
         if entry_info is None:
             raise ValueError("zip_missing_html_entry")
-
-        # Validate every member before extracting any file.
-        for info in file_infos:
-            if not _is_safe_member(info.filename):
-                raise ValueError(f"unsafe_zip_path:{info.filename}")
-            if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                raise ValueError(f"symlink_not_allowed:{info.filename}")
-            total_size += info.file_size
-            if total_size > MAX_ZIP_BYTES:
-                raise ValueError("zip_uncompressed_exceeds_limit")
-            target = (dest_dir / info.filename).resolve()
-            if not target.is_relative_to(dest_dir):
-                raise ValueError(f"zip_slip_detected:{info.filename}")
 
         # Store the original archive only after it has passed structural checks.
         archive_path = dest_dir / "_original.zip"
