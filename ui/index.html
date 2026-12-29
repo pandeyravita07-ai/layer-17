@@ -93,7 +93,7 @@
       <!-- 2. AGENTS -->
       <section id="viewAgents" class="view">
         <div class="section-head">
-          <h2>Agents &amp; Workspaces</h2>
+          <div><h2>Agents &amp; Workspaces</h2><p class="section-note">Inspect registered agents, their Bridge task records and verified outputs.</p></div>
           <span class="badge" id="agentsTotalBadge">0</span>
         </div>
         <div class="card">
@@ -114,11 +114,11 @@
       <!-- 3. BUILD STUDIO -->
       <section id="viewStudio" class="view">
         <div class="section-head">
-          <h2>Live Building Studio</h2>
+          <div><h2>Building Studio</h2><p class="section-note">Import a website or app, preview it in isolation, and keep the original files untouched.</p></div>
           <span class="chip">Sandboxed Preview</span>
         </div>
         <div class="card">
-          <div class="card-head"><h3>Import HTML or ZIP Project</h3></div>
+          <div class="card-head"><h3>Bring in a website or app</h3><p class="card-note">HTML files and ZIP projects up to the Bridge upload limit are supported.</p></div>
           <form id="studioImportForm" class="form-grid">
             <div class="field">
               <label for="impName">Product Name</label>
@@ -155,7 +155,7 @@
 
         <div class="card">
           <div class="card-head">
-            <h3>Interactive Preview</h3>
+            <div><h3>Interactive Preview</h3><p class="card-note">Scripts run inside an isolated sandbox; the preview cannot access the Bridge session.</p></div>
             <div class="btn-group">
               <button class="btn sm active" id="pvDesktopBtn">Desktop</button>
               <button class="btn sm" id="pvMobileBtn">Mobile</button>
@@ -176,12 +176,12 @@
       <!-- 4. MODELS & PROVIDERS -->
       <section id="viewModels" class="view">
         <div class="section-head">
-          <h2>Models &amp; Providers</h2>
+          <div><h2>AI Models &amp; Providers</h2><p class="section-note">Manage routing profiles and local registry metadata. Live provider calls require the Orchestrator integration.</p></div>
           <span class="chip" id="defaultModelChip">Default: none</span>
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>Routing Rules &amp; Profile Test</h3></div>
+          <div class="card-head"><div><h3>Routing Rules &amp; Route Preview</h3><p class="card-note">Choose which registered model fits a task. This does not send an inference request.</p></div></div>
           <div class="field-row">
             <label class="toggle-label">
               <input type="checkbox" id="ruleAutoFallback" checked />
@@ -198,9 +198,9 @@
               <option value="content">Content &amp; creative</option>
               <option value="default">General default</option>
             </select>
-            <button class="btn primary sm" id="testRouteBtn">Select Model</button>
+            <button class="btn primary sm" id="testRouteBtn">Preview route</button>
           </div>
-          <div id="routeResult" class="empty-state">Choose a task profile to query the real routing engine.</div>
+          <div id="routeResult" class="empty-state">Choose a task profile to preview local registry routing. No provider request is made.</div>
         </div>
 
         <div class="grid-2">
@@ -215,13 +215,13 @@
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>Add Provider / Custom Model</h3></div>
+          <div class="card-head"><h3>Provider &amp; Model Registry</h3><p class="card-note">These forms save provider/model metadata only. They do not store API keys or connect to a provider yet.</p></div>
           <form id="addProviderForm" class="form-grid">
             <div class="field-row">
               <input id="provId" placeholder="Provider ID (e.g. ollama)" required />
               <input id="provName" placeholder="Display Name" required />
             </div>
-            <button class="btn sm" type="submit">Add / Update Provider</button>
+            <button class="btn sm" type="submit">Register provider</button>
           </form>
           <hr class="divider" />
           <form id="addModelForm" class="form-grid">
@@ -233,7 +233,7 @@
               <input id="modCaps" placeholder="Capabilities (fast,coding)" value="general" />
               <label class="toggle-label"><input type="checkbox" id="modPaid" /><span>Paid</span></label>
             </div>
-            <button class="btn primary sm" type="submit">Register Model</button>
+            <button class="btn primary sm" type="submit">Register model</button>
           </form>
         </div>
 
@@ -246,7 +246,7 @@
       <!-- 5. PRODUCT LIBRARY -->
       <section id="viewProducts" class="view">
         <div class="section-head">
-          <h2>Product Library</h2>
+          <div><h2>Product Library</h2><p class="section-note">Your imported and generated product files, versions and QA status.</p></div>
           <select id="prodCatFilter" class="inline-select">
             <option value="">All categories</option>
             <option value="websites">Websites</option>
@@ -265,12 +265,12 @@
       <!-- 6. COMMAND CONSOLE -->
       <section id="viewConsole" class="view">
         <div class="section-head">
-          <h2>Command Console</h2>
+          <div><h2>Command Console</h2><p class="section-note">Use the supported commands below. Unknown natural-language commands are not sent as arbitrary code.</p></div>
           <span class="chip">Validated &amp; Audited</span>
         </div>
         <div class="card">
           <form id="consoleForm" class="console-bar">
-            <input id="consoleInput" placeholder="e.g. show company health, pause all running tasks, retry failed…" autocomplete="off" />
+            <input id="consoleInput" placeholder="e.g. health, list agents, pause running, retry task task-id…" autocomplete="off" />
             <button class="btn primary" type="submit">Run</button>
           </form>
           <div class="quick-chips">
@@ -287,7 +287,7 @@
 
       <!-- 7. ACTIVITY & HISTORY -->
       <section id="viewActivity" class="view">
-        <div class="section-head"><h2>Activity &amp; Task History</h2></div>
+        <div class="section-head"><div><h2>Activity &amp; Task History</h2><p class="section-note">Bridge event history and saved decision summaries.</p></div></div>
         <div class="card">
           <div class="card-head"><h3>Company Timeline</h3></div>
           <div class="field-row">
@@ -310,7 +310,7 @@
 
       <!-- 8. ALERTS & RECOVERY -->
       <section id="viewAlerts" class="view">
-        <div class="section-head"><h2>Alerts &amp; Self-Healing</h2></div>
+        <div class="section-head"><div><h2>Alerts &amp; Recovery</h2><p class="section-note">Review alerts and diagnosis recommendations. Automatic worker recovery needs the live Orchestrator adapter.</p></div></div>
         <div class="card">
           <div class="card-head"><h3>Active &amp; Recent Alerts</h3></div>
           <div id="alertsList" class="list"></div>
@@ -320,7 +320,7 @@
           <div id="recoveriesList" class="list"></div>
         </div>
         <div class="card">
-          <div class="card-head"><h3>Run Failure Diagnosis</h3></div>
+          <div class="card-head"><h3>Diagnose a failure</h3><p class="card-note">Creates a recovery recommendation and log entry; it does not restart a live worker.</p></div>
           <form id="diagForm" class="form-grid">
             <input id="diagError" placeholder="Paste error message (e.g. HTTP 429 rate limit)…" required />
             <button class="btn primary sm" type="submit">Diagnose Safely</button>
@@ -331,7 +331,7 @@
 
       <!-- 9. SETTINGS & CONNECTION -->
       <section id="viewSettings" class="view">
-        <div class="section-head"><h2>Settings &amp; Connection</h2></div>
+        <div class="section-head"><div><h2>Settings &amp; Connection</h2><p class="section-note">Connect the local Bridge first, then connect the private Business Orchestrator backend.</p></div></div>
         <div class="card">
           <div class="card-head"><h3>Orchestrator Bridge</h3></div>
           <form id="settingsForm" class="form-grid">
