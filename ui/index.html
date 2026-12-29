@@ -119,39 +119,35 @@
         </div>
         <div class="card">
           <div class="card-head"><h3>Bring in a website or app</h3><p class="card-note">HTML files and ZIP projects up to the Bridge upload limit are supported.</p></div>
-          <form id="studioImportForm" class="form-grid">
+          <form id="studioImportForm" class="studio-import-form">
             <div class="field">
-              <label for="impName">Product Name</label>
-              <input id="impName" placeholder="e.g. Landing Page v1" required />
+              <label for="impName">Project name</label>
+              <input id="impName" placeholder="e.g. My landing page" required />
             </div>
             <div class="field-row">
-              <div class="field">
-                <label for="impCategory">Category</label>
-                <select id="impCategory">
-                  <option value="websites">Websites</option>
-                  <option value="applications">Applications</option>
-                  <option value="saas">SaaS</option>
-                  <option value="software">Software</option>
-                  <option value="reports">Reports</option>
-                  <option value="other">Other</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="impVersion">Version</label>
-                <input id="impVersion" value="1.0.0" required />
-              </div>
+              <div class="field"><label for="impCategory">Type</label><select id="impCategory"><option value="websites">Website</option><option value="applications">App</option><option value="saas">SaaS</option><option value="software">Software</option><option value="reports">Report</option><option value="other">Other</option></select></div>
+              <div class="field"><label for="impVersion">Version</label><input id="impVersion" value="1.0.0" required /></div>
             </div>
-            <div class="field">
-              <label for="impFile">Select .html or .zip File</label>
-              <input id="impFile" type="file" accept=".html,.htm,.zip" />
+            <div class="studio-source-tabs" role="group" aria-label="Choose import method">
+              <button type="button" class="btn sm active" id="studioPasteTab" aria-pressed="true">Paste HTML</button>
+              <button type="button" class="btn sm" id="studioFileTab" aria-pressed="false">Upload file</button>
             </div>
-            <div class="field">
-              <label for="impHtml">Or Paste HTML Markup</label>
-              <textarea id="impHtml" rows="4" placeholder="<!doctype html><h1>Hello</h1>"></textarea>
+            <div id="studioPastePane" class="studio-source-pane">
+              <label for="impHtml">HTML code</label>
+              <textarea id="impHtml" rows="9" spellcheck="false" placeholder="Paste the complete HTML document here…"></textarea>
+              <p class="card-note">Paste a complete HTML page, including its CSS and JavaScript if needed.</p>
             </div>
-            <button class="btn primary" type="submit" id="impSubmitBtn">Import &amp; Preview</button>
-          </form>
-        </div>
+            <div id="studioFilePane" class="studio-source-pane hidden">
+              <label for="impFile">Choose an HTML or ZIP project</label>
+              <input id="impFile" type="file" accept=".html,.htm,.zip,text/html,application/zip" />
+              <div id="studioFileInfo" class="studio-file-info">No file selected yet.</div>
+              <p class="card-note">Use a ZIP when your page has separate CSS, JavaScript, images or fonts.</p>
+            </div>
+            <div class="studio-import-actions">
+              <button class="btn primary" type="submit" id="impSubmitBtn">Import project &amp; open preview</button>
+              <span id="studioImportStatus" class="muted" role="status" aria-live="polite">Nothing imported yet.</span>
+            </div>
+          </form>        </div>
 
         <div class="card">
           <div class="card-head">
@@ -167,8 +163,9 @@
               <option value="">Select a product to preview…</option>
             </select>
           </div>
+          <div id="studioPreviewStatus" class="studio-preview-status" role="status" aria-live="polite">Choose a project to see its preview here.</div>
           <div id="studioPreviewWrap" class="preview-wrap">
-            <div class="empty-state">No product selected. Import an HTML/ZIP project or pick one from the Product Library.</div>
+            <div class="studio-preview-empty"><span class="preview-empty-icon">▣</span><strong>Your preview will appear here</strong><p>Paste HTML or upload a project, then tap Import project.</p></div>
           </div>
         </div>
       </section>
